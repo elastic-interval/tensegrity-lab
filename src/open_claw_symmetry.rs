@@ -301,35 +301,29 @@ mod tests {
         verify_threefold_symmetry(&executor.fabric);
     }
 
-    /// With the prototype connector (5 mm cap, washer 2 mm, pivot radius 30 mm,
-    /// 18 mm tube, 12 mm pin), slots ordered for fewest colliding forks and the
-    /// boss arms in the capsule model, it finds 18 colliding cable-end
-    /// assemblies (6 per leg, threefold-symmetric) — construction issues, shown red in the app's connector view (C key).
-    /// This test pins that number so any change — improvement, regression,
-    /// or geometry drift — must come to our attention before building.
+    /// Open Claw must stay buildable as it settles, as Headless Hug must
+    /// (`headless_hug_is_buildable`): no colliding connectors, no cable too
+    /// short for its terminals. Any change to its plan must keep this green.
     #[test]
-    fn test_open_claw_connector_collisions() {
-        let mut executor = build_to_slack();
+    fn open_claw_is_buildable() {
+        let plan = fabric_library::get_fabric_plan(FabricName::OpenClaw);
+        let mut executor = FabricPlanExecutor::new(plan);
+        while !executor.is_complete() {
+            let _ = executor.iterate();
+        }
         executor.fabric.update_all_attachment_connections();
-        apply_threefold_symmetry(&mut executor.fabric);
-
-        let culprits = executor
-            .fabric
-            .connector
-            .as_ref()
-            .map(|connector| connector.culprits.len())
-            .unwrap_or(0);
+        let fabric = &executor.fabric;
+        assert!(fabric.joints.values().all(|joint| joint.location.is_finite()));
+        let connector = fabric.connector.as_ref().expect("Open Claw has connectors");
         assert_eq!(
-            culprits, 18,
-            "connector collision culprits changed (now {}): inspect in the app \
-             (C toggles the connector view; culprits are red), then either fix \
-             the slot assignment/hardware and update this baseline, or \
-             investigate the geometry drift",
-            culprits
+            (connector.culprits.len(), connector.short_cables.len()),
+            (0, 0),
+            "Open Claw has build problems (culprit ends, short cables): \
+             inspect in the app (C key) and rerun greedy_open_claw_bridles"
         );
     }
 
-    /// All 180 cables should group into 60 triples by 3-fold symmetry, with
+    /// All 177 cables (the hinge takes three) should group into 59 triples by 3-fold symmetry, with
     /// within-triple length spreads under 1 mm. (Apex-attached cables are
     /// allowed a small budget — three rotational copies converging on the
     /// single apex push must occupy three different slots, so their lengths
@@ -350,7 +344,7 @@ mod tests {
             let b = fabric.joint_label(interval.omega_key);
             cables.push((a, b, interval.length(&fabric.joints).f32()));
         }
-        assert_eq!(cables.len(), 180, "expected 180 pull intervals in OpenClaw");
+        assert_eq!(cables.len(), 177, "expected 177 pull intervals in OpenClaw");
 
         let mut groups: BTreeMap<(String, String), Vec<(String, String, f32)>> = BTreeMap::new();
         for cable in &cables {
@@ -365,7 +359,7 @@ mod tests {
             "{} cable groups did not have exactly 3 members",
             wrong_sized.len()
         );
-        assert_eq!(groups.len(), 60, "expected 60 cable triples");
+        assert_eq!(groups.len(), 59, "expected 59 cable triples");
 
         const TOLERANCE_MM: f32 = 1.0;
         let mut worst: Vec<(String, f32, f32, f32)> = Vec::new();
@@ -405,7 +399,7 @@ mod tests {
 
     /// For each push group (rotationally-equivalent triple), assert that all
     /// three members agree on length and on the slot assignment at every
-    /// cable end. Tolerance is 0.1 mm to allow tiny f32 drift.
+    /// cable end, to within 0.2 mm of length.
     fn verify_threefold_symmetry(fabric: &Fabric) {
         // Group pushes.
         let mut push_groups: BTreeMap<(String, String), Vec<IntervalKey>> = BTreeMap::new();
@@ -421,7 +415,9 @@ mod tests {
                 .push(key);
         }
 
-        const LEN_TOL_M: f32 = 1.0e-4; // 0.1 mm
+        // 0.2 mm: the hinge pins sit where struts cross, which doubles the
+        // f32 drift of the two struts they join.
+        const LEN_TOL_M: f32 = 2.0e-4;
         let mut failures: Vec<String> = Vec::new();
 
         for ((ka, kb), members) in &push_groups {

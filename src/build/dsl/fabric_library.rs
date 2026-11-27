@@ -66,6 +66,7 @@ impl FabricName {
                     Pct(46.0),
                 )
                 .vulcanize(Sec(1.0))
+                .hinge([ABC(4) << ABC(9)])
                 .pretense(Sec(3.0), Pct(1.0))
                 .surface_frozen()
                 .fall(Sec(1.5))

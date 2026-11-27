@@ -357,6 +357,12 @@ mod tests {
         greedy_bridles(FabricName::WaterStrider, 0.3, 5.1);
     }
 
+    #[test]
+    #[ignore]
+    fn greedy_open_claw_bridles() {
+        greedy_bridles(FabricName::OpenClaw, 0.1, f32::MAX);
+    }
+
     fn greedy_bridles(name: FabricName, height_tolerance: f32, peak_cable: f32) {
         let mut chosen: Vec<Bridle> = Vec::new();
         loop {
