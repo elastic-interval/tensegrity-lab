@@ -25,6 +25,7 @@
 //! longer, evolution waiting meanwhile.
 
 use crate::fabric::cue::{Cue, PER_VALUE, TOP_SPEED, ZERO};
+use crate::fabric::quaker::Quaking;
 use crate::fabric::{Fabric, JointKey};
 use crate::units::{Seconds, Unit, EARTH_GRAVITY};
 use crate::Age;
@@ -586,6 +587,8 @@ pub struct Quake {
     restoring: bool,
     scoring: Scoring,
     bands: Vec<f32>,
+    /// A Quaker driving the drums instead of cues, hearing only its sensors.
+    pub quaking: Option<Quaking>,
 }
 
 impl Quake {
@@ -616,6 +619,7 @@ impl Quake {
             restoring: false,
             scoring: Scoring::QUAKE,
             bands: Vec::new(),
+            quaking: None,
         }
     }
 
@@ -992,6 +996,12 @@ impl Quake {
     /// to its middle, as fast as it can go; and done with the cue once it
     /// has had its time.
     fn turn_drums(&mut self, age: Age, dt: f32) {
+        if let Some(quaking) = &self.quaking {
+            let targets = quaking.drums(age.as_duration().as_secs_f32());
+            let motor = self.motor.get_or_insert_with(|| Motor { since: age, stopping: false, drums: [0.0; 3], speeds: [0.0; 3], hearing: Hearing::default() });
+            draw(motor, targets, TOP_SPEED, dt);
+            return;
+        }
         let Some(motor) = &self.motor else {
             return;
         };
@@ -1001,11 +1011,7 @@ impl Quake {
             _ => ([0.0; 3], RETURNING),
         };
         let motor = self.motor.as_mut().unwrap();
-        for ((drum, speed), target) in motor.drums.iter_mut().zip(&mut motor.speeds).zip(targets) {
-            let drawn = (target - *drum).clamp(-fastest * dt, fastest * dt);
-            *drum += drawn;
-            *speed = drawn / dt;
-        }
+        draw(motor, targets, fastest, dt);
         if motor.stopping {
             if motor.drums.iter().all(|drum| drum.abs() < 1e-6) {
                 self.motor = None;
@@ -1103,6 +1109,15 @@ impl Quake {
     }
 }
 
+/// Each drum drawn toward its target, as fast as `fastest` lets it.
+fn draw(motor: &mut Motor, targets: [f32; 3], fastest: f32, dt: f32) {
+    for ((drum, speed), target) in motor.drums.iter_mut().zip(&mut motor.speeds).zip(targets) {
+        let drawn = (target - *drum).clamp(-fastest * dt, fastest * dt);
+        *drum += drawn;
+        *speed = drawn / dt;
+    }
+}
+
 impl Fabric {
     /// The deck under a Medium piece, where it is now.
     pub fn deck(&self) -> Option<Deck> {
@@ -1184,6 +1199,10 @@ impl Fabric {
         (quake.pull, quake.pull_twist) = (pull, twist);
         let joints = &self.joints;
         quake.watch(|key| joints.get(key).map(|joint| (joint.location, joint.velocity)), self.age, Age::iteration_duration().f32());
+        if let Some(mut quaking) = quake.quaking.take() {
+            quaking.tick(self, self.age.as_duration().as_secs_f32());
+            self.quake.as_mut().unwrap().quaking = Some(quaking);
+        }
     }
 }
 

@@ -363,6 +363,7 @@ src/
 │   ├── vulcanize.rs
 │   ├── wind.rs         # Gusting wind: drag on every member (Wind button, wind tests)
 │   ├── quake.rs        # The wobble table under a Medium piece (Quake button)
+│   ├── quaker.rs       # The Quaker: a piece's own computer, hearing only its strut accelerometers, driving the drums by DMX
 │   ├── cue.rs          # DMX cues for the table's three steppers, and their evolution
 │   ├── site.rs         # Building site: ground that lets go, pinned struts, crane hook (Fabric::site)
 │   └── fabric_sampler.rs
@@ -506,6 +507,12 @@ Important integration tests:
   of its build); the Quake button is shown only for Medium. Open Claw and
   Halo by Crane are built turned (`FabricDimensions::table_turn`) to stand
   a foot over each hanger.
+- `src/gallery.rs` — `quakers_hear_their_pieces_swing`: each gallery
+  piece's Quaker (`src/fabric/quaker.rs`, to replace the cue search: it
+  sees only one or two accelerometers at strut middles, `Station::quaker`,
+  and sends the drums DMX) kicks the deck each way and, from its sensors
+  alone, hears the piece's own swings. The ignored `place_quaker_sensors`
+  chooses the struts; `ring_down_gallery_pieces` finds the swings.
 - `src/fabric_smoke_test.rs` — `test_all_fabrics_build_medium`: every plan
   builds at Medium too, about 1.5 m tall, on its table.
 - `src/kay_ten.rs` — `kay_ten_is_buildable`: Kay Ten's connectors

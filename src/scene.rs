@@ -451,7 +451,7 @@ impl Scene {
         }
         self.sky_renderer.update_time(&self.wgpu.queue, delta_seconds);
         let placed: Vec<_> = gallery.pieces.iter().map(|piece| (&piece.fabric, piece.place)).collect();
-        self.fabric_renderer.update_placed(&self.wgpu, &placed);
+        self.fabric_renderer.update_placed(&self.wgpu, &placed, &gallery.sensors());
         self.wgpu.update_lights(gallery.lights());
         let spots = gallery.spots();
         self.wgpu.update_spots(spots.views, spots.places, spots.aims);

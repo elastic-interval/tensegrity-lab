@@ -26,6 +26,10 @@ use wgpu::util::DeviceExt;
 // Cables too short to build as cables (`ConnectorSystem::short_cables`):
 // they need solid links instead, and must never slip through unnoticed.
 const SHORT_CABLE_COLOR: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
+/// A Quaker's sensor on a strut: a sleeve a little thicker and greyer
+/// than the strut, only a clue.
+const SENSOR_RADIUS: f32 = 0.007;
+const SENSOR_COLOR: [f32; 4] = [0.72, 0.72, 0.74, 1.0];
 
 // Instance data for cylinders - to be transformed by the GPU
 #[repr(C)]
@@ -103,8 +107,9 @@ impl CylinderRenderer {
         }
     }
 
-    /// Several fabrics, each placed where it stands, drawn plainly.
-    pub fn update_placed(&mut self, wgpu: &Wgpu, fabrics: &[(&Fabric, Mat4)]) {
+    /// Several fabrics, each placed where it stands, drawn plainly, and
+    /// `sensors`, each a sleeve from one end to the other, in the room.
+    pub fn update_placed(&mut self, wgpu: &Wgpu, fabrics: &[(&Fabric, Mat4)], sensors: &[(Vec3, Vec3)]) {
         let mut instances = Vec::new();
         for (fabric, place) in fabrics {
             let drawn = self.create_instances_from_fabric(fabric, &Pick::Nothing, &RenderStyle::Normal, false);
@@ -114,6 +119,13 @@ impl CylinderRenderer {
                 ..instance
             }));
         }
+        instances.extend(sensors.iter().map(|(start, end)| CylinderInstance {
+            start: (*start).into(),
+            radius_factor: SENSOR_RADIUS,
+            end: (*end).into(),
+            material_type: Role::Pushing as u32,
+            color: SENSOR_COLOR,
+        }));
         self.num_instances = instances.len() as u32;
         if self.num_instances > 0 {
             self.instance_buffer = Some(wgpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

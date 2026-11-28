@@ -41,7 +41,7 @@ pub const TWIST: [f32; 3] = [0.0, 0.0, 0.6];
 const WAYS: [&str; 3] = ["side", "fore", "twist"];
 
 /// Side, fore and twist.
-type Ways = [f32; 3];
+pub type Ways = [f32; 3];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cue {
