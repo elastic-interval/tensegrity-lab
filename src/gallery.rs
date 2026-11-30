@@ -1,6 +1,8 @@
 //! The gallery (`--gallery`): Medium pieces on their wobble tables, each
-//! playing the cues evolved for it at its size in turn (`cues/gallery/`,
-//! by the ignored `evolve_gallery_cues`), in a room walked through with
+//! quaked by its own Quaker (`fabric/quaker.rs`): once it stands, listening,
+//! trying moves, and then playing the signature moves it found, from its
+//! strut sensors alone (the cues evolved for it, `cues/gallery/`, only
+//! without one), in a room walked through with
 //! the trackpad or the arrow keys: a two-finger swipe walks and turns, a
 //! pinch rises and sinks, dragging looks round and up; smoothly, as on a
 //! gimbal. Nothing on the screen but the room and
@@ -29,7 +31,10 @@ use std::sync::mpsc::Sender;
 
 mod sensor;
 use sensor::Sensor;
-use crate::fabric::quaker::Accelerometer;
+use crate::fabric::quaker::{Accelerometer, Quaker, Quaking};
+use crate::wgpu::cylinder_renderer::{CylinderInstance, CylinderRenderer};
+#[cfg(target_arch = "wasm32")]
+pub mod worker;
 mod sound;
 
 /// A piece in the gallery: where its table stands on the floor, x across
@@ -216,12 +221,6 @@ const SPOT: f32 = 2.5;
 const ROCKING: f32 = 1.0;
 /// How long each cue plays before the next.
 const PLAYING: f32 = 20.0;
-/// How many pieces move at once, the nearest: on the web all of them would
-/// be more than its one thread can keep up with.
-#[cfg(not(target_arch = "wasm32"))]
-const SIMULATED: usize = PIECES;
-#[cfg(target_arch = "wasm32")]
-const SIMULATED: usize = 2;
 /// How long each frame spends at most building. Each piece grows and is
 /// shaped in `GROWING` seconds, whatever its own time (`growing`), so each
 /// can be watched alike; is pretensioned faster than real time, falls in
@@ -231,8 +230,9 @@ const GROWING: f32 = 5.0;
 const PRETENSING_PACE: f32 = 3.0;
 const SETTLING_PACE: f32 = 5.0;
 /// Watching from the middle, how long to stay with a piece once it has
-/// landed, seeing it settle in real time, before turning to the next.
-const LINGER: f32 = 2.0;
+/// landed, seeing and hearing it settle in real time, before turning to
+/// the next.
+const LINGER: f32 = 4.0;
 /// With nothing done for this long, seconds, the tour begins by itself.
 const IDLE: f32 = 30.0;
 /// Building goes round the pieces this many ticks at a time.
@@ -320,13 +320,72 @@ pub struct Spots {
     pub aims: [Vec4; PIECES],
 }
 
-/// A piece on its table, where it stands in the room.
-pub struct Piece {
+/// What the room needs of a piece, from wherever it is simulated: how far
+/// it is built (none once it stands), its deck, its cylinders and its
+/// Quaker's sensor sleeves where it stands itself, its own time, seconds,
+/// and the beats its music sensors felt since the room last heard: which
+/// sensor, when, and how hard.
+#[derive(Clone, Debug, Default)]
+pub struct Seen {
+    pub stage: Option<ExecutorStage>,
+    pub deck: Option<Deck>,
+    pub cylinders: Vec<CylinderInstance>,
+    pub sleeves: Vec<(Vec3, Vec3)>,
+    pub now: f32,
+    pub felt: Vec<(usize, f32, f32)>,
+}
+
+impl Seen {
+    /// As bytes, to pass from a web worker to the room.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut put = |value: f32| bytes.extend(value.to_le_bytes());
+        let stages = [ExecutorStage::Building, ExecutorStage::Pretensing, ExecutorStage::Falling, ExecutorStage::Settling, ExecutorStage::Complete];
+        put(self.stage.as_ref().and_then(|stage| stages.iter().position(|each| each == stage)).map_or(-1.0, |index| index as f32));
+        put(self.now);
+        match self.deck {
+            Some(Deck { offset, turn, radius }) => [1.0, offset.x, offset.y, offset.z, turn, radius].into_iter().for_each(&mut put),
+            None => [0.0; 6].into_iter().for_each(&mut put),
+        }
+        put(self.sleeves.len() as f32);
+        self.sleeves.iter().flat_map(|(from, to)| [from.x, from.y, from.z, to.x, to.y, to.z]).for_each(&mut put);
+        put(self.felt.len() as f32);
+        self.felt.iter().flat_map(|&(sensor, at, hard)| [sensor as f32, at, hard]).for_each(&mut put);
+        put(self.cylinders.len() as f32);
+        bytes.extend_from_slice(bytemuck::cast_slice(&self.cylinders));
+        bytes
+    }
+
+    /// As `encode` made it.
+    pub fn decode(bytes: &[u8]) -> Seen {
+        let mut at = 0;
+        let mut take = || {
+            let value = f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+            at += 4;
+            value
+        };
+        let stages = [ExecutorStage::Building, ExecutorStage::Pretensing, ExecutorStage::Falling, ExecutorStage::Settling, ExecutorStage::Complete];
+        let index = take();
+        let stage = (index >= 0.0).then(|| stages[index as usize].clone());
+        let now = take();
+        let deck: [f32; 6] = std::array::from_fn(|_| take());
+        let deck = (deck[0] > 0.5).then(|| Deck { offset: Vec3::new(deck[1], deck[2], deck[3]), turn: deck[4], radius: deck[5] });
+        let sleeves = (0..take() as usize).map(|_| (Vec3::new(take(), take(), take()), Vec3::new(take(), take(), take()))).collect();
+        let felt = (0..take() as usize).map(|_| (take() as usize, take(), take())).collect();
+        let count = take() as usize;
+        let cylinders = bytemuck::pod_collect_to_vec(&bytes[at..at + count * std::mem::size_of::<CylinderInstance>()]);
+        Seen { stage, deck, cylinders, sleeves, now, felt }
+    }
+}
+
+/// A piece's simulation, wherever it runs: its fabric, built and then
+/// quaked by its Quaker on its table, and its music sensors.
+pub struct Simulation {
     station: usize,
-    pub fabric: Fabric,
+    fabric: Fabric,
     physics: Physics,
-    pub place: Mat4,
-    /// Its cues, the one playing, and how long it has played.
+    /// Its cues, the one playing, and how long it has played, played only
+    /// without a Quaker.
     cues: Vec<Cue>,
     playing: usize,
     played: f32,
@@ -342,20 +401,19 @@ pub struct Piece {
     building: Option<FabricPlanExecutor>,
 }
 
-impl Piece {
-    /// The piece at `station` begun on its table, in view.
-    fn begun(station: usize) -> Piece {
+impl Simulation {
+    /// The piece at `station` begun on its table.
+    pub fn begun(station: usize) -> Simulation {
         let Station { name, taller, pretension, .. } = STATIONS[station];
         let executor = FabricPlanExecutor::new(medium_plan(&STATIONS[station], taller, pretension));
         let mut cues = cues(name);
         if cues.is_empty() {
             cues.push(Cue::rocking(SIDE, ROCKING));
         }
-        Piece {
+        Simulation {
             station,
             fabric: executor.fabric.clone(),
             physics: executor.physics.clone(),
-            place: place(station),
             playing: cues.len() - 1,
             cues,
             played: PLAYING,
@@ -367,15 +425,21 @@ impl Piece {
         }
     }
 
-    /// Landed on its table, settling or standing.
-    fn landed(&self) -> bool {
-        self.building.as_ref().is_none_or(|executor| matches!(executor.stage(), ExecutorStage::Settling | ExecutorStage::Complete))
+    /// `ticks` further: built, while it is being built, or else moving
+    /// `seconds` on.
+    pub fn advance(&mut self, ticks: usize, seconds: f32) {
+        if self.building.is_some() {
+            self.build(ticks);
+        } else {
+            self.stand(ticks, seconds);
+        }
     }
 
-    /// Built `ticks` further, if it is still being built; once it stands,
-    /// it plays.
+    /// Built `ticks` further, if it is still being built: once it has
+    /// landed its music sensors feel it settle, and once it stands its
+    /// Quaker is switched on.
     fn build(&mut self, ticks: usize) {
-        let Piece { fabric, building, .. } = self;
+        let Simulation { fabric, building, sensors, unread, felt, station, .. } = self;
         let Some(executor) = building else {
             return;
         };
@@ -385,22 +449,165 @@ impl Piece {
                 break;
             }
             let _ = executor.iterate();
+            if sensors.is_empty() && matches!(executor.stage(), ExecutorStage::Settling) {
+                *sensors = STATIONS[*station].sensors.iter().filter_map(|name| Sensor::on(&executor.fabric, name)).collect();
+            }
+            feel(sensors, unread, felt, &executor.fabric);
         }
         std::mem::swap(fabric, &mut executor.fabric);
         if executor.is_complete() {
             self.physics = Physics { surface: executor.physics.surface, ..VIEWING };
             self.building = None;
-            let names = STATIONS[self.station].sensors;
-            self.sensors = names.iter().filter_map(|name| Sensor::on(&self.fabric, name)).collect();
             let struts = STATIONS[self.station].quaker;
             self.accelerometers = struts.iter().filter_map(|(alpha, omega)| Accelerometer::on(&self.fabric, alpha, omega)).collect();
+            let now = self.fabric.age.as_duration().as_secs_f32();
+            if let (Some(table), false) = (&mut self.fabric.quake, self.accelerometers.is_empty()) {
+                table.quaking = Some(Quaking::new(Quaker::new(), self.accelerometers.clone(), now));
+            }
+        }
+    }
+
+    /// Standing, `ticks` on, `seconds` of the room's time: playing its
+    /// cues if it has no Quaker, and its music sensors feeling it move.
+    fn stand(&mut self, ticks: usize, seconds: f32) {
+        let quaking = self.fabric.quake.as_ref().is_some_and(|table| table.quaking.is_some());
+        self.played += seconds;
+        if !quaking && self.played >= PLAYING {
+            self.played = 0.0;
+            self.playing = (self.playing + 1) % self.cues.len();
+            let (age, cue) = (self.fabric.age, self.cues[self.playing].clone());
+            if let Some(table) = &mut self.fabric.quake {
+                table.play(age, cue);
+            }
+        }
+        for _ in 0..ticks {
+            self.fabric.iterate(&self.physics);
+            feel(&mut self.sensors, &mut self.unread, &mut self.felt, &self.fabric);
+        }
+    }
+
+    /// How the room sees it now, the beats felt handed over.
+    pub fn seen(&mut self) -> Seen {
+        let sleeves = self.accelerometers.iter().map(|sensor| {
+            let (middle, along) = sensor.place(&self.fabric);
+            let half = along * SENSOR_LENGTH / 2.0;
+            (middle - half, middle + half)
+        });
+        Seen {
+            stage: self.building.as_ref().map(|executor| executor.stage().clone()),
+            deck: self.fabric.deck(),
+            cylinders: CylinderRenderer::plainly(&self.fabric),
+            sleeves: sleeves.collect(),
+            now: self.fabric.age.as_duration().as_secs_f32(),
+            felt: std::mem::take(&mut self.felt),
+        }
+    }
+}
+
+/// A tick of `fabric` felt by its music `sensors`, read every so many
+/// (`unread` since the last): each turn of a swing they feel is `felt`.
+fn feel(sensors: &mut [Sensor], unread: &mut usize, felt: &mut Vec<(usize, f32, f32)>, fabric: &Fabric) {
+    *unread += 1;
+    if *unread < sensor::SENSING {
+        return;
+    }
+    *unread = 0;
+    let now = fabric.age.as_duration().as_secs_f32();
+    let dt = sensor::SENSING as f32 * Age::iteration_duration().f32();
+    for (index, sensor) in sensors.iter_mut().enumerate() {
+        if let Some(hard) = sensor.read(fabric, now, dt) {
+            felt.push((index, now, hard));
+        }
+    }
+}
+
+/// Where a piece is simulated: here, or on the web, in a worker of its own.
+enum Runner {
+    Here(Box<Simulation>),
+    #[cfg(target_arch = "wasm32")]
+    Away(worker::Away),
+}
+
+/// A piece on its table, where it stands in the room, as last seen.
+pub struct Piece {
+    station: usize,
+    pub place: Mat4,
+    pub seen: Seen,
+    runner: Runner,
+}
+
+impl Piece {
+    /// The piece at `station` begun on its table, in view; on the web, in a
+    /// worker of its own if one can be had.
+    fn begun(station: usize) -> Piece {
+        let seen = Seen { stage: Some(ExecutorStage::Building), ..Seen::default() };
+        #[cfg(target_arch = "wasm32")]
+        if let Some(away) = worker::Away::begun(station) {
+            return Piece { station, place: place(station), seen, runner: Runner::Away(away) };
+        }
+        let mut simulation = Box::new(Simulation::begun(station));
+        let seen = Seen { stage: seen.stage, ..simulation.seen() };
+        Piece { station, place: place(station), seen, runner: Runner::Here(simulation) }
+    }
+
+    /// Being built, still.
+    fn building(&self) -> bool {
+        self.seen.stage.is_some()
+    }
+
+    /// Landed on its table, settling or standing.
+    fn landed(&self) -> bool {
+        matches!(self.seen.stage, None | Some(ExecutorStage::Settling | ExecutorStage::Complete))
+    }
+
+    /// `ticks` further, building or standing, `seconds` of the room's time
+    /// on; seen anew if it can be.
+    fn advance(&mut self, ticks: usize, seconds: f32) {
+        let seen = match &mut self.runner {
+            Runner::Here(simulation) => {
+                simulation.advance(ticks, seconds);
+                Some(simulation.seen())
+            }
+            #[cfg(target_arch = "wasm32")]
+            Runner::Away(away) => {
+                away.advance(ticks, seconds);
+                away.seen()
+            }
+        };
+        if let Some(seen) = seen {
+            let mut felt = std::mem::take(&mut self.seen.felt);
+            felt.extend(seen.felt.iter().copied());
+            self.seen = Seen { felt, ..seen };
+        }
+    }
+
+    /// Here, built a step further, `ticks`, as time allows; or not here.
+    fn build_here(&mut self, ticks: usize) -> bool {
+        match &mut self.runner {
+            Runner::Here(simulation) => {
+                simulation.build(ticks);
+                true
+            }
+            #[cfg(target_arch = "wasm32")]
+            Runner::Away(_) => false,
+        }
+    }
+
+    /// Seen anew, here.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(irrefutable_let_patterns))]
+    fn look(&mut self) {
+        if let Runner::Here(simulation) = &mut self.runner {
+            let mut felt = std::mem::take(&mut self.seen.felt);
+            let seen = simulation.seen();
+            felt.extend(seen.felt.iter().copied());
+            self.seen = Seen { felt, ..seen };
         }
     }
 
     /// Where the table stands, and how far out it reaches.
     fn footprint(&self) -> (Vec3, f32) {
         let middle = self.place.transform_point3(Vec3::ZERO);
-        let radius = self.fabric.deck().map_or(0.0, |deck| deck.radius);
+        let radius = self.seen.deck.map_or(0.0, |deck| deck.radius);
         (middle, radius)
     }
 }
@@ -439,9 +646,9 @@ pub struct Walker {
 }
 
 impl Walker {
-    /// Standing where the walk starts, looking at `sight`.
+    /// Standing at home, by the far wall, looking at `sight`.
     fn new(sight: Vec3) -> Walker {
-        let at = Vec3::new(START[0], EYE, START[1]);
+        let at = Vec3::new(OVERVIEW[0], EYE, OVERVIEW[1]);
         let seen = sight - at;
         let look = Vec3::new(seen.x.atan2(seen.z), seen.y.atan2(seen.x.hypot(seen.z)), 0.0);
         Walker {
@@ -619,6 +826,9 @@ pub struct Gallery {
     /// on since it landed, and the station turned to next.
     lingered: f32,
     aimed: Option<usize>,
+    /// Whether the visitor has come in yet, choosing sound or silence; the
+    /// show begins only then.
+    entered: bool,
     /// On the web, with no threads, the unseen Large builds are done a
     /// little each frame, one after another.
     #[cfg(target_arch = "wasm32")]
@@ -652,7 +862,7 @@ impl Gallery {
         Gallery {
             known,
             pieces: Vec::new(),
-            walker: Walker::new(watching(order[0])),
+            walker: Walker::new(Vec3::Y * (DECK_HEIGHT + VIEWING_HEIGHT)),
             // The web plays sound only once the visitor has done something.
             #[cfg(not(target_arch = "wasm32"))]
             sound: sound::Sound::new(),
@@ -668,6 +878,7 @@ impl Gallery {
             wandering: false,
             lingered: 0.0,
             aimed: None,
+            entered: false,
             #[cfg(target_arch = "wasm32")]
             learning: next_to_learn(0, &send),
             #[cfg(target_arch = "wasm32")]
@@ -689,16 +900,16 @@ impl Gallery {
         self.walker.go(to, sight);
     }
 
-    /// What the tour's button says: at home, Take the tour, counting down
-    /// the seconds until it begins by itself; Stop the tour, on a tour the
-    /// visitor began; and nothing elsewhere, or on a tour that began by
-    /// itself, which any move of theirs stops.
+    /// What the tour's button says: Take the tour whenever none is under
+    /// way, at home counting down the seconds until it begins by itself;
+    /// Stop the tour, on a tour the visitor began; and nothing on a tour
+    /// that began by itself, which any move of theirs stops.
     pub fn tour_button(&self) -> Option<String> {
         match (self.touring.is_some(), self.wandering) {
             (true, true) => None,
             (true, false) => Some("Stop the tour".to_string()),
             _ if self.at_home() => Some(format!("Take the tour  {:02}", (IDLE - self.idle).max(0.0).ceil() as u32)),
-            _ => None,
+            _ => Some("Take the tour".to_string()),
         }
     }
 
@@ -757,6 +968,21 @@ impl Gallery {
         (if sounding { "Sound off" } else { "Sound on" }, sounding)
     }
 
+    /// Whether the visitor has come in.
+    pub fn entered(&self) -> bool {
+        self.entered
+    }
+
+    /// The visitor comes in, choosing to hear the music or not; the show
+    /// begins.
+    pub fn enter(&mut self, sound: bool) {
+        self.entered = true;
+        let sounding = self.sound.is_some() && !self.muted;
+        if sound != sounding {
+            self.toggle_sound();
+        }
+    }
+
     /// The music started, or silenced, or heard again. On the web it starts
     /// only so, from the visitor's own press.
     pub fn toggle_sound(&mut self) {
@@ -783,7 +1009,7 @@ impl Gallery {
     /// The next piece begun once the one before stands, and shown; once
     /// all stand, the visitor backs off to see them all.
     fn begin_next(&mut self, seconds: f32) {
-        if self.pieces.iter().any(|piece| piece.building.is_some() && !piece.landed()) {
+        if !self.entered || self.pieces.iter().any(|piece| piece.building() && !piece.landed()) {
             return;
         }
         if self.showing && !self.pieces.is_empty() && self.lingered < LINGER {
@@ -807,7 +1033,8 @@ impl Gallery {
                 let [x, z] = START;
                 self.walker.go(Vec3::new(x, 0.0, z), watching(station));
             }
-            if self.walker.going.is_some() {
+            // The first grows as the visitor walks in from home.
+            if self.walker.going.is_some() && self.begun > 0 {
                 return;
             }
         }
@@ -837,9 +1064,9 @@ impl Gallery {
 
     /// The pieces still being built, built on together, each as far as its
     /// pace makes `iterations` of real time, until `until`.
-    fn build_on(&mut self, iterations: usize, until: instant::Instant) {
+    fn build_on(&mut self, iterations: usize, seconds: f32, until: instant::Instant) {
         let watched = if self.showing { self.pieces.len().checked_sub(1) } else { None };
-        let pace = |(index, piece): (usize, &Piece)| match piece.building.as_ref().map(FabricPlanExecutor::stage) {
+        let pace = |(index, piece): (usize, &Piece)| match &piece.seen.stage {
             Some(ExecutorStage::Building) => STATIONS[piece.station].growing / GROWING,
             Some(ExecutorStage::Pretensing) => PRETENSING_PACE,
             _ if Some(index) == watched => 1.0,
@@ -848,36 +1075,37 @@ impl Gallery {
         };
         let ticks: Vec<usize> = self.pieces.iter().enumerate().map(|each| (iterations as f32 * pace(each)) as usize).collect();
         let mut built = vec![0; self.pieces.len()];
-        loop {
+        'here: loop {
             let mut building = false;
             for ((piece, built), &ticks) in self.pieces.iter_mut().zip(&mut built).zip(&ticks) {
-                if piece.building.is_none() || *built >= ticks {
+                if !piece.building() || *built >= ticks {
                     continue;
                 }
                 if instant::Instant::now() >= until {
-                    return;
+                    break 'here;
                 }
                 let step = BUILD_STEP.min(ticks - *built);
-                piece.build(step);
-                *built += step;
-                building = true;
+                if piece.build_here(step) {
+                    *built += step;
+                    building = true;
+                } else {
+                    piece.advance(ticks, seconds);
+                    *built = ticks;
+                }
             }
             if !building {
-                return;
+                break;
             }
+        }
+        for piece in self.pieces.iter_mut().filter(|piece| piece.building()) {
+            piece.look();
         }
     }
 
     /// Each piece's Quaker sensors, where they are in the room: a sleeve
     /// `SENSOR_LENGTH` long at the middle of its strut.
     pub fn sensors(&self) -> Vec<(Vec3, Vec3)> {
-        let sleeves = self.pieces.iter().flat_map(|piece| {
-            piece.accelerometers.iter().map(|sensor| {
-                let (middle, along) = sensor.place(&piece.fabric);
-                let half = along * SENSOR_LENGTH / 2.0;
-                (piece.place.transform_point3(middle - half), piece.place.transform_point3(middle + half))
-            })
-        });
+        let sleeves = self.pieces.iter().flat_map(|piece| piece.seen.sleeves.iter().map(|(from, to)| (piece.place.transform_point3(*from), piece.place.transform_point3(*to))));
         sleeves.collect()
     }
 
@@ -900,7 +1128,7 @@ impl Gallery {
     pub fn tables(&self) -> [(Mat4, Deck); PIECES] {
         std::array::from_fn(|station| {
             let piece = self.pieces.iter().find(|piece| piece.station == station);
-            let deck = piece.and_then(|piece| piece.fabric.deck()).unwrap_or(Deck { radius: TABLE, ..Deck::default() });
+            let deck = piece.and_then(|piece| piece.seen.deck).unwrap_or(Deck { radius: TABLE, ..Deck::default() });
             (place(station), deck)
         })
     }
@@ -939,7 +1167,7 @@ impl Gallery {
             self.ready[station] = true;
         }
         self.begin_next(seconds);
-        self.build_on(iterations, until);
+        self.build_on(iterations, seconds, until);
         let tables = self.tables().map(|(place, deck)| (place.transform_point3(Vec3::ZERO), deck.radius));
         self.walker.walk(seconds, tables.into_iter());
         self.idle += seconds;
@@ -973,40 +1201,8 @@ impl Gallery {
                 }
             }
         }
-        let at = self.walker.at;
-        let mut nearest: Vec<usize> = (0..self.pieces.len()).filter(|&index| self.pieces[index].building.is_none()).collect();
-        nearest.sort_by(|&a, &b| {
-            let away = |index: usize| self.pieces[index].footprint().0.distance_squared(Vec3::new(at.x, 0.0, at.z));
-            away(a).total_cmp(&away(b))
-        });
-        nearest.truncate(SIMULATED);
-        for (index, piece) in self.pieces.iter_mut().enumerate() {
-            if !nearest.contains(&index) {
-                continue;
-            }
-            piece.played += seconds;
-            if piece.played >= PLAYING {
-                piece.played = 0.0;
-                piece.playing = (piece.playing + 1) % piece.cues.len();
-                let (age, cue) = (piece.fabric.age, piece.cues[piece.playing].clone());
-                if let Some(table) = &mut piece.fabric.quake {
-                    table.play(age, cue);
-                }
-            }
-            for _ in 0..iterations {
-                piece.fabric.iterate(&piece.physics);
-                piece.unread += 1;
-                if piece.unread == sensor::SENSING {
-                    piece.unread = 0;
-                    let now = piece.fabric.age.as_duration().as_secs_f32();
-                    let dt = sensor::SENSING as f32 * Age::iteration_duration().f32();
-                    for (index, sensor) in piece.sensors.iter_mut().enumerate() {
-                        if let Some(hard) = sensor.read(&piece.fabric, now, dt) {
-                            piece.felt.push((index, now, hard));
-                        }
-                    }
-                }
-            }
+        for piece in self.pieces.iter_mut().filter(|piece| !piece.building()) {
+            piece.advance(iterations, seconds);
         }
         self.listen();
     }
@@ -1018,13 +1214,17 @@ impl Gallery {
             return;
         };
         let right = Vec3::new(-self.walker.look.x.cos(), 0.0, self.walker.look.x.sin());
-        for piece in &mut self.pieces {
+        // A piece settling is heard only while it is watched, in real time.
+        let watched = if self.showing { self.pieces.len().checked_sub(1) } else { None };
+        for (index, piece) in self.pieces.iter_mut().enumerate() {
+            if piece.building() && Some(index) != watched {
+                piece.seen.felt.clear();
+            }
             let (middle, _) = piece.footprint();
             let toward = Vec3::new(middle.x - self.walker.at.x, 0.0, middle.z - self.walker.at.z);
             let side = toward.try_normalize().map_or(0.0, |toward| toward.dot(right));
-            let now = piece.fabric.age.as_duration().as_secs_f32();
-            sound.tell(piece.station, now, &piece.felt, toward.length(), side);
-            piece.felt.clear();
+            sound.tell(piece.station, piece.seen.now, &piece.seen.felt, toward.length(), side);
+            piece.seen.felt.clear();
         }
     }
 }
@@ -1525,6 +1725,281 @@ mod tests {
             }
         }
         assert!(missed.is_empty(), "not heard: {}", missed.join(", "));
+    }
+
+    /// Each gallery piece's Quaker finds its signature (`PROBE` names one
+    /// piece): from its sensors alone, at least two moves it tells apart.
+    /// And they look different: each played again from rest, the whole
+    /// piece's way through a swing, every joint against the deck, is unlike
+    /// the others' (`Quake::alike`).
+    #[test]
+    #[ignore]
+    fn quakers_find_signatures() {
+        use crate::fabric::quaker::{distinct, Quaker, Quaking};
+        const WATCHED: usize = 12;
+        let probe: Option<FabricName> = std::env::var("PROBE").ok().and_then(|name| name.parse().ok());
+        let stations: Vec<&Station> = STATIONS.iter().filter(|station| probe.is_none_or(|probe| probe == station.name)).collect();
+        let per_second = Age::iterations_per_second() as usize;
+        let reports: Vec<(String, bool)> = std::thread::scope(|scope| {
+            let runs: Vec<_> = stations
+                .iter()
+                .map(|&station| {
+                    scope.spawn(move || {
+                        let (standing, physics) = medium(station);
+                        let mut fabric = standing.clone();
+                        let sensors: Vec<Accelerometer> = station.quaker.iter().filter_map(|(alpha, omega)| Accelerometer::on(&fabric, alpha, omega)).collect();
+                        let now = fabric.age.as_duration().as_secs_f32();
+                        fabric.quake.as_mut().unwrap().quaking = Some(Quaking::new(Quaker::new(), sensors, now));
+                        let quaker = |fabric: &Fabric| fabric.quake.as_ref().unwrap().quaking.as_ref().unwrap().quaker.clone();
+                        for _ in 0..1200 * per_second {
+                            if quaker(&fabric).signed() {
+                                break;
+                            }
+                            fabric.iterate(&physics);
+                        }
+                        let quaker = quaker(&fabric);
+                        let signature = quaker.signature();
+                        let shapes: Vec<Vec<f32>> = signature
+                            .iter()
+                            .map(|signed| {
+                                let mut fabric = standing.clone();
+                                let rest: Vec<Vec3> = fabric.joints.values().map(|joint| joint.location).collect();
+                                let (age, period) = (fabric.age, signed.cue.seconds());
+                                fabric.quake.as_mut().unwrap().play(age, signed.cue.clone());
+                                let settled = (4.0 * period).max(6.0);
+                                let watched = settled + (4.0f32 / period).ceil().max(4.0) * period;
+                                let mut shape = vec![0.0f32; rest.len() * WATCHED * 3];
+                                let mut counts = vec![0usize; rest.len() * WATCHED];
+                                for tick in 0..(watched * per_second as f32) as usize {
+                                    fabric.iterate(&physics);
+                                    let elapsed = tick as f32 / per_second as f32;
+                                    if elapsed < settled || tick % 100 != 0 {
+                                        continue;
+                                    }
+                                    let deck = fabric.deck().unwrap();
+                                    let back = Quat::from_rotation_y(-deck.turn);
+                                    let bin = ((elapsed / period).fract() * WATCHED as f32) as usize % WATCHED;
+                                    for (joint, (location, rest)) in fabric.joints.values().map(|joint| joint.location).zip(&rest).enumerate() {
+                                        let away = back * (location - deck.offset) - *rest;
+                                        for axis in 0..3 {
+                                            shape[(joint * WATCHED + bin) * 3 + axis] += away[axis];
+                                        }
+                                        counts[joint * WATCHED + bin] += 1;
+                                    }
+                                }
+                                for (index, value) in shape.iter_mut().enumerate() {
+                                    *value /= counts[index / 3].max(1) as f32;
+                                }
+                                for joint in 0..rest.len() {
+                                    let mean: Vec3 = (0..WATCHED).map(|bin| Vec3::from_slice(&shape[(joint * WATCHED + bin) * 3..][..3])).sum::<Vec3>() / WATCHED as f32;
+                                    for bin in 0..WATCHED {
+                                        for axis in 0..3 {
+                                            shape[(joint * WATCHED + bin) * 3 + axis] -= mean[axis];
+                                        }
+                                    }
+                                }
+                                shape
+                            })
+                            .collect();
+                        let mut lines = vec![format!(
+                            "{}: heard {}; tried {}, signature {}",
+                            station.name,
+                            quaker.swings(5).iter().map(|period| format!("{period:.2}s")).collect::<Vec<_>>().join(" "),
+                            quaker.tried().len(),
+                            signature.len()
+                        )];
+                        for (index, signed) in signature.iter().enumerate() {
+                            lines.push(format!("    {} {:42} draws {:4.1} mm", (b'A' + index as u8) as char, signed.cue.describe(), signed.figure.size() * 1000.0));
+                        }
+                        let mut told = signature.len() >= 2;
+                        for a in 0..signature.len() {
+                            for b in a + 1..signature.len() {
+                                let quicker = (signature[a].cue.seconds() / signature[b].cue.seconds()).max(signature[b].cue.seconds() / signature[a].cue.seconds());
+                                let whole = crate::fabric::quake::Quake::alike(&shapes[a], &shapes[b]);
+                                let seen = whole < crate::fabric::quake::DISTINCT;
+                                told &= distinct(&signature[a], &signature[b]) && seen;
+                                lines.push(format!(
+                                    "    {}{}: figures {:.2} alike, whole piece {:.2}, {:.2}x quicker{}",
+                                    (b'A' + a as u8) as char,
+                                    (b'A' + b as u8) as char,
+                                    signature[a].figure.alike(&signature[b].figure),
+                                    whole,
+                                    quicker,
+                                    if seen { "" } else { "  NOT SEEN TO DIFFER" }
+                                ));
+                            }
+                        }
+                        (lines.join("\n"), told)
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|run| run.join().unwrap()).collect()
+        });
+        for (report, _) in &reports {
+            eprintln!("{report}");
+        }
+        assert!(reports.iter().all(|(_, told)| *told), "every piece has two or more signature moves, seen to differ");
+    }
+
+    #[test]
+    #[ignore]
+    fn diagnose_quaker_in_gallery() {
+        let probe: FabricName = std::env::var("PROBE").ok().and_then(|name| name.parse().ok()).unwrap_or(FabricName::HeadlessHug);
+        let station = STATIONS.iter().find(|station| station.name == probe).unwrap();
+        let (mut fabric, physics) = medium(station);
+        let sensors: Vec<Accelerometer> = station.quaker.iter().filter_map(|(alpha, omega)| Accelerometer::on(&fabric, alpha, omega)).collect();
+        let now = fabric.age.as_duration().as_secs_f32();
+        fabric.quake.as_mut().unwrap().quaking = Some(Quaking::new(Quaker::new(), sensors, now));
+        let per_second = Age::iterations_per_second() as usize;
+        let (mut fastest, mut drums) = (0.0f32, 0.0f32);
+        let mut music: Vec<Sensor> = station.sensors.iter().filter_map(|name| Sensor::on(&fabric, name)).collect();
+        let (mut turns, mut hard) = (0usize, 0.0f32);
+        for tick in 0..600 * per_second {
+            fabric.iterate(&physics);
+            if tick % sensor::SENSING == 0 {
+                let (now, dt) = (fabric.age.as_duration().as_secs_f32(), sensor::SENSING as f32 / per_second as f32);
+                for felt in music.iter_mut().filter_map(|sensor| sensor.read(&fabric, now, dt)) {
+                    (turns, hard) = (turns + 1, hard + felt);
+                }
+            }
+            fastest = fastest.max(fabric.joints.values().map(|joint| joint.velocity.length()).fold(0.0, f32::max));
+            drums = drums.max(fabric.quake.as_ref().unwrap().quaking.as_ref().unwrap().drums(fabric.age.as_duration().as_secs_f32()).iter().map(|d| d.abs()).fold(0.0, f32::max));
+            if tick % (10 * per_second) == 0 {
+                let quaker = &fabric.quake.as_ref().unwrap().quaking.as_ref().unwrap().quaker;
+                eprintln!("{:4}s {:20} fastest joint {:.3} m/s, drums {:.1} mm, music {turns} turns, {:.2} hard", tick / per_second, quaker.stage(), fastest, drums * 1000.0, hard / turns.max(1) as f32);
+                (fastest, drums, turns, hard) = (0.0, 0.0, 0, 0.0);
+            }
+        }
+    }
+
+    /// How loud each gallery piece's music is (`PROBE` names one), as its
+    /// Quaker quakes it: from switching on until it has played its
+    /// signature a while, the turns its music sensors felt, sounded alone
+    /// and dry: through the search, and once playing its signature.
+    #[test]
+    #[ignore]
+    fn measure_gallery_loudness() {
+        const PLAYED: f32 = 120.0;
+        let probe: Option<FabricName> = std::env::var("PROBE").ok().and_then(|name| name.parse().ok());
+        let stations: Vec<(usize, &Station)> = STATIONS.iter().enumerate().filter(|(_, station)| probe.is_none_or(|probe| probe == station.name)).collect();
+        let per_second = Age::iterations_per_second() as usize;
+        let reports: Vec<String> = std::thread::scope(|scope| {
+            let runs: Vec<_> = stations
+                .iter()
+                .map(|&(index, station)| {
+                    scope.spawn(move || {
+                        let (mut fabric, physics) = medium(station);
+                        let sensors: Vec<Accelerometer> = station.quaker.iter().filter_map(|(alpha, omega)| Accelerometer::on(&fabric, alpha, omega)).collect();
+                        let now = fabric.age.as_duration().as_secs_f32();
+                        fabric.quake.as_mut().unwrap().quaking = Some(Quaking::new(Quaker::new(), sensors, now));
+                        let mut music: Vec<Sensor> = station.sensors.iter().filter_map(|name| Sensor::on(&fabric, name)).collect();
+                        let (mut searching, mut playing, mut signed) = (Vec::new(), Vec::new(), None);
+                        for tick in 0..1500 * per_second {
+                            fabric.iterate(&physics);
+                            let now = fabric.age.as_duration().as_secs_f32();
+                            if signed.is_none() && fabric.quake.as_ref().unwrap().quaking.as_ref().unwrap().quaker.signed() {
+                                signed = Some(now);
+                            }
+                            if signed.is_some_and(|signed| now - signed > PLAYED) {
+                                break;
+                            }
+                            if tick % sensor::SENSING == 0 {
+                                let dt = sensor::SENSING as f32 / per_second as f32;
+                                for (which, sensor) in music.iter_mut().enumerate() {
+                                    if let Some(hard) = sensor.read(&fabric, now, dt) {
+                                        if signed.is_some() { &mut playing } else { &mut searching }.push((which, now, hard));
+                                    }
+                                }
+                            }
+                        }
+                        let tell = |felt: &[(usize, f32, f32)]| {
+                            let (all, tones, drums, plain) = sound::loudness(index, felt);
+                            format!("heard {all:.3} (quakes {tones:.3}, bells {drums:.3}), unweighted {plain:.3}, {} beats", felt.len())
+                        };
+                        format!("{:14} searching: {}\n{:14} playing:   {}", station.name.to_string(), tell(&searching), "", tell(&playing))
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|run| run.join().unwrap()).collect()
+        });
+        for report in reports {
+            eprintln!("{report}");
+        }
+    }
+
+    /// A piece simulated as its worker does it (`PROBE`, Halo by Crane by
+    /// default): begun, built and then standing, a frame's worth at a
+    /// time, telling each minute what its music sensors felt.
+    #[test]
+    #[ignore]
+    fn watch_a_piece_as_a_worker_runs_it() {
+        let probe: FabricName = std::env::var("PROBE").ok().and_then(|name| name.parse().ok()).unwrap_or(FabricName::HaloByCrane);
+        let station = STATIONS.iter().position(|station| station.name == probe).unwrap();
+        let mut simulation = Simulation::begun(station);
+        let per_second = Age::iterations_per_second() as usize;
+        let frame = per_second / 60;
+        let (mut beats, mut hard, mut minute) = (0usize, 0.0f32, 0usize);
+        for _ in 0..(900 * 60) {
+            simulation.advance(frame, 1.0 / 60.0);
+            let seen = simulation.seen();
+            beats += seen.felt.len();
+            hard += seen.felt.iter().map(|(_, _, hard)| hard).sum::<f32>();
+            if seen.stage.is_none() && (seen.now / 60.0) as usize > minute {
+                minute = (seen.now / 60.0) as usize;
+                let stage = simulation.fabric.quake.as_ref().and_then(|table| table.quaking.as_ref()).map_or("no quaker".to_string(), |quaking| quaking.quaker.stage());
+                eprintln!("{:3} min {:18} {beats:5} beats, {:.2} hard", minute, stage, hard / beats.max(1) as f32);
+                (beats, hard) = (0, 0.0);
+            }
+        }
+    }
+
+    /// Each gallery piece's Quaker keeps learning (`PROBE` names one): left
+    /// playing its signature for `PLAYING` minutes once it has found it, it
+    /// tries variations now and then, and its signature, changed by what
+    /// it found, still holds moves it tells apart, swinging as they should.
+    #[test]
+    #[ignore]
+    fn quakers_keep_learning() {
+        use crate::fabric::quaker::{distinct, Quaker, Quaking};
+        let playing: f32 = std::env::var("PLAYING").ok().and_then(|minutes| minutes.parse().ok()).unwrap_or(30.0) * 60.0;
+        let probe: Option<FabricName> = std::env::var("PROBE").ok().and_then(|name| name.parse().ok());
+        let stations: Vec<&Station> = STATIONS.iter().filter(|station| probe.is_none_or(|probe| probe == station.name)).collect();
+        let per_second = Age::iterations_per_second() as usize;
+        let reports: Vec<(String, bool)> = std::thread::scope(|scope| {
+            let runs: Vec<_> = stations
+                .iter()
+                .map(|&station| {
+                    scope.spawn(move || {
+                        let (mut fabric, physics) = medium(station);
+                        let sensors: Vec<Accelerometer> = station.quaker.iter().filter_map(|(alpha, omega)| Accelerometer::on(&fabric, alpha, omega)).collect();
+                        let now = fabric.age.as_duration().as_secs_f32();
+                        fabric.quake.as_mut().unwrap().quaking = Some(Quaking::new(Quaker::new(), sensors, now));
+                        let quaker = |fabric: &Fabric| fabric.quake.as_ref().unwrap().quaking.as_ref().unwrap().quaker.clone();
+                        let describe = |quaker: &Quaker| quaker.signature().iter().map(|signed| format!("{} ({:.0} mm)", signed.cue.describe(), signed.figure.size() * 1000.0)).collect::<Vec<_>>().join(", ");
+                        let mut first = None;
+                        for _ in 0..(1200.0 + playing) as usize * per_second {
+                            fabric.iterate(&physics);
+                            let now = fabric.age.as_duration().as_secs_f32();
+                            match first {
+                                None if quaker(&fabric).signed() => first = Some((now, describe(&quaker(&fabric)))),
+                                Some((signed, _)) if now - signed > playing => break,
+                                _ => {}
+                            }
+                        }
+                        let quaker = quaker(&fabric);
+                        let signature = quaker.signature();
+                        let told = signature.len() >= 2 && (0..signature.len()).all(|a| (a + 1..signature.len()).all(|b| distinct(&signature[a], &signature[b])));
+                        let found = first.map_or("never signed".to_string(), |(_, found)| found);
+                        (format!("{}: learned {} times\n    found: {found}\n    now:   {}", station.name, quaker.learned(), describe(&quaker)), told)
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|run| run.join().unwrap()).collect()
+        });
+        for (report, _) in &reports {
+            eprintln!("{report}");
+        }
+        assert!(reports.iter().all(|(_, told)| *told), "every signature still two or more moves told apart");
     }
 
     /// Evolve cues for each gallery piece at its size (`PROBE` names one,

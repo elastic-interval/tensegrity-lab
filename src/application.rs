@@ -242,6 +242,7 @@ impl Application {
         }
         if let Some(button) = on_button {
             match button {
+                GalleryButton::Enter { sound } => gallery.enter(sound),
                 GalleryButton::Tour => gallery.toggle_tour(),
                 GalleryButton::Sound => gallery.toggle_sound(),
                 GalleryButton::About => {

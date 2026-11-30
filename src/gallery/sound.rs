@@ -1,121 +1,49 @@
-//! The gallery's music: each piece its own groove, played by its own
-//! movement, as its sensors feel it (`sensor.rs`), not by the table that
-//! sets it going. Each time the first sensor's joint turns in its swing is
-//! a downbeat, a kick and, every so many, the next note of the piece's own
-//! arpeggio, over chords changing slowly, all in one key; the second's, a
-//! snare; the third's, a hi-hat. Each piece is heard by its own platform,
-//! from where it stands, fading quickly as the visitor walks away.
-//! Synthesised as it plays, on its own thread, each beat a moment after it
-//! is felt, so that all keep their time.
+//! The gallery's sound: each piece its own quakes and bell, played by its
+//! own movement, as its sensors feel it (`sensor.rs`), not by the table
+//! that sets it going. No melodies: each time the first sensor's joint
+//! turns in its swing is an earthquake, a deep thud with a rumble under
+//! it; the second's, the piece's bell struck; the third's, a small bell an
+//! octave above it.
+//! Each piece is heard by its own platform, from where it stands, fading
+//! quickly as the visitor walks away. Synthesised as it plays, on its own
+//! thread, each beat a moment after it is felt, so that all keep their time.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::f32::consts::TAU;
 use std::sync::{Arc, Mutex};
 
-/// How a piece sounds. Its tone: the octave of its lowest note (MIDI, as a
-/// multiple of 12), a frequency-modulation tone (the modulator's ratio to
-/// the note, and how bright it starts), how it comes in and dies away,
-/// seconds, played every so many downbeats, stepping through its chord
-/// tones in `pattern` (past the fourth, an octave up), and how loud. Its
-/// drums: how loud the kick, the snare and the hi-hat, none at zero, and
-/// how deep the kick, hertz.
+/// How a piece sounds. Its quakes: a thud falling to `thud` hertz, and
+/// under it a rumble dying away over `rumble` seconds, `quake` loud. Its
+/// bell: struck at `bell` hertz, ringing `ring` seconds, `chime` loud. And
+/// how loud the whole piece is, to balance the pieces (`level`).
 struct Instrument {
-    octave: u8,
-    ratio: f32,
-    brightness: f32,
-    attack: f32,
-    decay: f32,
-    every: usize,
-    pattern: &'static [usize],
-    loudness: f32,
-    kick: f32,
-    kick_pitch: f32,
-    snare: f32,
-    hat: f32,
+    thud: f32,
+    rumble: f32,
+    quake: f32,
+    bell: f32,
+    ring: f32,
+    chime: f32,
+    level: f32,
 }
 
-/// The gallery's pieces in turn: Open Claw electric-piano stabs over kick
-/// and snare; Headless Hug the deep one, a heavy kick and a short sub bass
-/// on every beat; Kay Ten crisp hats, a light kick and a sparse bell;
-/// Halo by Crane a quick marimba running up and down over a snare, no kick;
-/// Swagger a slow, low pluck over a soft kick and hats.
+/// The gallery's pieces in turn, each bell its own pitch, from a scale
+/// that doesn't clash (D, E, G, A, B): Open Claw, Headless Hug the deepest
+/// quakes and lowest bell, Kay Ten, Halo by Crane ringing longest,
+/// Swagger short rumbles and the highest bell.
 const INSTRUMENTS: [Instrument; crate::gallery::PIECES] = [
-    Instrument {
-        octave: 4,
-        ratio: 1.0,
-        brightness: 1.2,
-        attack: 0.005,
-        decay: 0.35,
-        every: 2,
-        pattern: &[0, 2, 1, 3],
-        loudness: 0.35,
-        kick: 0.7,
-        kick_pitch: 52.0,
-        snare: 0.45,
-        hat: 0.2,
-    },
-    Instrument {
-        octave: 2,
-        ratio: 1.0,
-        brightness: 0.5,
-        attack: 0.005,
-        decay: 0.45,
-        every: 1,
-        pattern: &[0, 0, 2, 0, 1, 0],
-        loudness: 0.7,
-        kick: 1.0,
-        kick_pitch: 42.0,
-        snare: 0.0,
-        hat: 0.15,
-    },
-    Instrument {
-        octave: 6,
-        ratio: 3.5,
-        brightness: 1.2,
-        attack: 0.002,
-        decay: 0.6,
-        every: 4,
-        pattern: &[0, 2, 1, 3],
-        loudness: 0.15,
-        kick: 0.5,
-        kick_pitch: 60.0,
-        snare: 0.3,
-        hat: 0.35,
-    },
-    Instrument {
-        octave: 5,
-        ratio: 4.0,
-        brightness: 0.8,
-        attack: 0.002,
-        decay: 0.25,
-        every: 1,
-        pattern: &[0, 1, 2, 3, 2, 1],
-        loudness: 0.25,
-        kick: 0.0,
-        kick_pitch: 50.0,
-        snare: 0.35,
-        hat: 0.1,
-    },
-    Instrument {
-        octave: 3,
-        ratio: 2.0,
-        brightness: 0.9,
-        attack: 0.01,
-        decay: 0.8,
-        every: 2,
-        pattern: &[0, 3, 2, 1],
-        loudness: 0.35,
-        kick: 0.6,
-        kick_pitch: 48.0,
-        snare: 0.0,
-        hat: 0.25,
-    },
+    Instrument { thud: 48.0, rumble: 0.6, quake: 1.0, bell: 1318.5, ring: 0.7, chime: 0.5, level: 1.0 },
+    Instrument { thud: 36.0, rumble: 0.9, quake: 1.0, bell: 1174.7, ring: 0.8, chime: 0.5, level: 1.0 },
+    Instrument { thud: 56.0, rumble: 0.5, quake: 0.8, bell: 1568.0, ring: 0.6, chime: 0.5, level: 1.0 },
+    Instrument { thud: 44.0, rumble: 0.7, quake: 0.8, bell: 1760.0, ring: 0.9, chime: 0.5, level: 1.0 },
+    Instrument { thud: 62.0, rumble: 0.4, quake: 1.0, bell: 1975.5, ring: 0.6, chime: 0.5, level: 1.0 },
 ];
 
-/// The chords, as the pitch classes of their tones (A is 9), and how long
-/// each lasts: A minor add 9, F major 7, C add 9, G6.
-const CHORDS: [[u8; 4]; 4] = [[9, 0, 4, 11], [5, 9, 0, 4], [0, 4, 7, 2], [7, 11, 2, 4]];
-const CHORD_SECONDS: f32 = 24.0;
+/// A light bell's partials: each as a ratio to its pitch, how loud, and
+/// how long it rings as a share of the bell's ringing; a small struck bar,
+/// none below its pitch, so it is light, not a gong.
+const PARTIALS: [(f32, f32, f32); 4] = [(1.0, 1.0, 1.0), (2.76, 0.5, 0.6), (5.4, 0.25, 0.4), (8.93, 0.12, 0.25)];
+/// The rumble is only what is below this, hertz.
+const DEEP: f32 = 70.0;
 /// A piece is heard loudest by its platform: at this distance from its
 /// middle, half as loud as beside it, a fifth at twice as far.
 const NEAR: f32 = 3.0;
@@ -136,22 +64,20 @@ const RESYNC: f32 = 0.25;
 
 #[derive(Clone, Copy)]
 enum Kind {
-    Tone,
-    Kick,
-    Snare,
-    Hat,
+    Quake,
+    Bell,
+    Small,
 }
 
-/// A sound sounding: what it is, how long since struck, its frequency, how
-/// loud, and its phases (a tone's carrier and modulator, a drum's body and
-/// its filtered noise).
+/// A sound sounding: what it is, how long since struck, how loud, and its
+/// phases: a quake's thud, or a bell's partials; and a quake's rumble's
+/// two filters.
 struct Note {
     kind: Kind,
     age: f32,
-    frequency: f32,
     loudness: f32,
-    carrier: f32,
-    modulator: f32,
+    phases: [f32; 4],
+    filters: [f32; 2],
 }
 
 /// A piece as the music knows it.
@@ -161,8 +87,6 @@ struct Voice {
     /// sound: when, in the music's time, which sensor, and how hard.
     offset: Option<f32>,
     pending: Vec<(f32, usize, f32)>,
-    downbeats: usize,
-    step: usize,
     /// To the left and right, and into the reverberation: as told, and as
     /// heard now, gliding there.
     told: [f32; 3],
@@ -197,21 +121,7 @@ impl Sound {
         }
         let rate = config.sample_rate().0 as f32;
         let channels = config.channels() as usize;
-        let voices = INSTRUMENTS
-            .iter()
-            .enumerate()
-            .map(|(index, instrument)| Voice {
-                instrument,
-                offset: None,
-                pending: Vec::new(),
-                downbeats: 0,
-                step: 0,
-                told: [0.0; 3],
-                gains: [0.0; 3],
-                notes: Vec::new(),
-                noise: 0x9E37_79B9 ^ (index as u32 + 1),
-            })
-            .collect();
+        let voices = INSTRUMENTS.iter().enumerate().map(|(index, instrument)| Voice::new(instrument, 0x9E37_79B9 ^ (index as u32 + 1))).collect();
         let shared = Arc::new(Mutex::new(Shared { voices, seconds: 0.0, reverb: Reverb::new(rate), muted: false }));
         let playing = Arc::clone(&shared);
         let stream = device
@@ -260,13 +170,12 @@ impl Shared {
         let glide = dt / GLIDE;
         for frame in data.chunks_mut(channels) {
             self.seconds += dt;
-            let chord = CHORDS[(self.seconds / CHORD_SECONDS) as usize % CHORDS.len()];
             let (mut left, mut right, mut wet) = (0.0, 0.0, 0.0);
             for voice in &mut self.voices {
                 for (gain, told) in voice.gains.iter_mut().zip(voice.told) {
                     *gain += (told - *gain) * glide;
                 }
-                voice.strike(self.seconds, chord);
+                voice.strike(self.seconds);
                 let sound = voice.sound(dt);
                 left += sound * voice.gains[0];
                 right += sound * voice.gains[1];
@@ -283,39 +192,26 @@ impl Shared {
 }
 
 impl Voice {
-    /// Striking each beat due by `now`: the first sensor's a kick and,
-    /// every so many, the next note of its pattern in `chord`; the
-    /// second's a snare; the third's a hi-hat.
-    fn strike(&mut self, now: f32, chord: [u8; 4]) {
+    fn new(instrument: &'static Instrument, noise: u32) -> Voice {
+        Voice { instrument, offset: None, pending: Vec::new(), told: [0.0; 3], gains: [0.0; 3], notes: Vec::new(), noise }
+    }
+
+    /// Striking each beat due by `now`: the first sensor's a quake, the
+    /// second's its bell, the third's its small bell.
+    fn strike(&mut self, now: f32) {
         if self.pending.iter().all(|&(at, ..)| at > now) {
             return;
         }
         let due: Vec<(usize, f32)> = self.pending.iter().filter(|&&(at, ..)| at <= now).map(|&(_, sensor, hard)| (sensor, hard)).collect();
         self.pending.retain(|&(at, ..)| at > now);
-        let instrument = self.instrument;
+        let Instrument { quake, chime, level, .. } = *self.instrument;
         for (sensor, hard) in due {
-            let mut strike = |kind: Kind, frequency: f32, loudness: f32| {
-                if loudness > 0.0 {
-                    self.notes.push(Note { kind, age: 0.0, frequency, loudness: loudness * hard, carrier: 0.0, modulator: 0.0 });
-                }
+            let (kind, loudness) = match sensor {
+                0 => (Kind::Quake, quake),
+                1 => (Kind::Bell, chime),
+                _ => (Kind::Small, chime * 0.4),
             };
-            match sensor {
-                0 => {
-                    strike(Kind::Kick, instrument.kick_pitch, instrument.kick);
-                    self.downbeats += 1;
-                    if self.downbeats % instrument.every == 0 {
-                        let degree = instrument.pattern[self.step % instrument.pattern.len()];
-                        self.step += 1;
-                        let mut tones = chord;
-                        tones.sort();
-                        let midi = instrument.octave * 12 + tones[degree % 4] + 12 * (degree / 4) as u8;
-                        let frequency = 440.0 * 2f32.powf((midi as f32 - 69.0) / 12.0);
-                        self.notes.push(Note { kind: Kind::Tone, age: 0.0, frequency, loudness: instrument.loudness * hard, carrier: 0.0, modulator: 0.0 });
-                    }
-                }
-                1 => strike(Kind::Snare, 190.0, instrument.snare),
-                _ => strike(Kind::Hat, 0.0, instrument.hat),
-            }
+            self.notes.push(Note { kind, age: 0.0, loudness: loudness * level * hard, phases: [0.0; 4], filters: [0.0; 2] });
         }
     }
 
@@ -329,43 +225,41 @@ impl Voice {
 
     /// Its sounds sounding, `dt` on, the dead ones let go.
     fn sound(&mut self, dt: f32) -> f32 {
-        let Instrument { ratio, brightness, attack, decay, .. } = *self.instrument;
+        let Instrument { thud, rumble, bell, ring, .. } = *self.instrument;
         let noise = self.noise();
+        let deep = TAU * DEEP * dt;
+        let loudest: f32 = PARTIALS.iter().map(|(_, loud, _)| loud).sum();
         let mut sum = 0.0;
         for note in &mut self.notes {
             note.age += dt;
             let age = note.age;
             sum += note.loudness
                 * match note.kind {
-                    Kind::Tone => {
-                        let envelope = (age / attack).min(1.0) * (-age / decay).exp();
-                        let index = brightness * (-age / (0.3 * decay)).exp();
-                        let out = envelope * (note.carrier + index * note.modulator.sin()).sin();
-                        note.carrier = (note.carrier + TAU * note.frequency * dt) % TAU;
-                        note.modulator = (note.modulator + TAU * note.frequency * ratio * dt) % TAU;
-                        out
+                    // A thud falling in pitch, and a rumble of deep noise
+                    // swelling and dying away under it.
+                    Kind::Quake => {
+                        let pitch = thud * (1.0 + 1.5 * (-age / 0.05).exp());
+                        note.phases[0] = (note.phases[0] + TAU * pitch * dt) % TAU;
+                        note.filters[0] += (noise - note.filters[0]) * deep;
+                        note.filters[1] += (note.filters[0] - note.filters[1]) * deep;
+                        let swell = (1.0 - (-age / 0.04).exp()) * (-age / rumble).exp();
+                        0.8 * note.phases[0].sin() * (-age / 0.25).exp() + 12.0 * note.filters[1] * swell
                     }
-                    // A sine falling quickly in pitch, and a click.
-                    Kind::Kick => {
-                        let pitch = note.frequency * (1.0 + 2.5 * (-age / 0.04).exp());
-                        note.carrier = (note.carrier + TAU * pitch * dt) % TAU;
-                        note.carrier.sin() * (-age / 0.3).exp() + 0.2 * noise * (-age / 0.003).exp()
-                    }
-                    // A short tone under a burst of brightened noise.
-                    Kind::Snare => {
-                        note.carrier = (note.carrier + TAU * note.frequency * dt) % TAU;
-                        let bright = noise - note.modulator;
-                        note.modulator = noise;
-                        0.5 * note.carrier.sin() * (-age / 0.06).exp() + 0.5 * bright * (-age / 0.14).exp()
-                    }
-                    // Noise with its lows taken out, very short.
-                    Kind::Hat => {
-                        note.carrier += (noise - note.carrier) * 0.3;
-                        (noise - note.carrier) * (-age / 0.035).exp()
+                    // Its partials, struck together, the higher dying sooner;
+                    // the small bell an octave up, ringing half as long.
+                    Kind::Bell | Kind::Small => {
+                        let (pitch, ringing) = if matches!(note.kind, Kind::Small) { (2.0 * bell, ring / 2.0) } else { (bell, ring) };
+                        let mut struck = 0.0;
+                        for (phase, &(ratio, loud, share)) in note.phases.iter_mut().zip(&PARTIALS) {
+                            *phase = (*phase + TAU * pitch * ratio * dt) % TAU;
+                            struck += loud * phase.sin() * (-age / (ringing * share)).exp();
+                        }
+                        (age / 0.001).min(1.0) * struck / loudest
                     }
                 };
         }
-        self.notes.retain(|note| note.age < 6.0 * decay.max(0.3));
+        let longest = (6.0 * ring).max(4.0 * rumble);
+        self.notes.retain(|note| note.age < longest);
         sum
     }
 }
@@ -439,5 +333,79 @@ impl AllPass {
         self.buffer[self.index] = input + delayed * 0.5;
         self.index = (self.index + 1) % self.buffer.len();
         out
+    }
+}
+
+/// How loud the piece at `station` sounds playing the beats its sensors
+/// `felt` (which sensor, when, seconds, how hard), heard alone and dry, as
+/// the ear hears it (A-weighted): the root mean square of all of it, of its
+/// quakes alone, and of its bells alone, and of all of it unweighted.
+#[cfg(test)]
+pub fn loudness(station: usize, felt: &[(usize, f32, f32)]) -> (f32, f32, f32, f32) {
+    const RATE: f32 = 44100.0;
+    let instrument = &INSTRUMENTS[station];
+    let leaked = |quakes: f32, bells: f32| -> &'static Instrument {
+        Box::leak(Box::new(Instrument { quake: instrument.quake * quakes, chime: instrument.chime * bells, ..*instrument }))
+    };
+    let heard = |instrument: &'static Instrument| {
+        let mut voice = Voice::new(instrument, 0x9E37_79B9);
+        voice.pending = felt.iter().map(|&(sensor, at, hard)| (at, sensor, hard)).collect();
+        let (first, last) = felt.iter().fold((f32::MAX, f32::MIN), |(first, last), &(_, at, _)| (first.min(at), last.max(at)));
+        let (mut sum, mut plain, mut samples) = (0.0f64, 0.0f64, 0usize);
+        let mut ear = Ear::new(RATE);
+        let mut now = first;
+        while now < last + 1.0 {
+            now += 1.0 / RATE;
+            voice.strike(now);
+            let sample = voice.sound(1.0 / RATE);
+            let heard = ear.hear(sample);
+            (sum, plain, samples) = (sum + (heard * heard) as f64, plain + (sample * sample) as f64, samples + 1);
+        }
+        let rms = |sum: f64| (sum / samples.max(1) as f64).sqrt() as f32;
+        (rms(sum), rms(plain))
+    };
+    let (all, plain) = heard(leaked(1.0, 1.0));
+    (all, heard(leaked(1.0, 0.0)).0, heard(leaked(0.0, 1.0)).0, plain)
+}
+
+/// The ear's weighting of loudness by pitch (A-weighting): much less for
+/// the lowest notes and drums, a little less for the very highest, one at
+/// a thousand hertz; as six one-pole filters.
+#[cfg(test)]
+struct Ear {
+    rate: f32,
+    stages: Vec<(bool, f32, f32, f32)>,
+    gain: f32,
+}
+
+#[cfg(test)]
+impl Ear {
+    fn new(rate: f32) -> Ear {
+        let stage = |high: bool, hertz: f32| (high, hertz, 0.0, 0.0);
+        let stages = vec![stage(true, 20.6), stage(true, 20.6), stage(true, 107.7), stage(true, 737.9), stage(false, 12194.0), stage(false, 12194.0)];
+        let mut ear = Ear { rate, stages, gain: 1.0 };
+        let samples = rate as usize;
+        let tone: Vec<f32> = (0..samples).map(|i| (TAU * 1000.0 * i as f32 / rate).sin()).collect();
+        let heard: f32 = tone.iter().map(|&sample| ear.hear(sample)).skip(samples / 2).map(|sample| sample * sample).sum();
+        let sent: f32 = tone.iter().skip(samples / 2).map(|sample| sample * sample).sum();
+        ear = Ear { gain: (sent / heard).sqrt(), ..Ear::new_plain(rate) };
+        ear
+    }
+
+    fn new_plain(rate: f32) -> Ear {
+        let stage = |high: bool, hertz: f32| (high, hertz, 0.0, 0.0);
+        Ear { rate, stages: vec![stage(true, 20.6), stage(true, 20.6), stage(true, 107.7), stage(true, 737.9), stage(false, 12194.0), stage(false, 12194.0)], gain: 1.0 }
+    }
+
+    fn hear(&mut self, sample: f32) -> f32 {
+        let dt = 1.0 / self.rate;
+        let mut signal = sample;
+        for (high, hertz, last_in, last_out) in &mut self.stages {
+            let rc = 1.0 / (TAU * *hertz);
+            let out = if *high { rc / (rc + dt) * (*last_out + signal - *last_in) } else { *last_out + dt / (rc + dt) * (signal - *last_out) };
+            (*last_in, *last_out) = (signal, out);
+            signal = out;
+        }
+        signal * self.gain
     }
 }

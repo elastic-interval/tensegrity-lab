@@ -3019,6 +3019,7 @@ dependencies = [
  "glam",
  "image",
  "instant",
+ "js-sys",
  "rand",
  "rand_chacha",
  "reqwest",

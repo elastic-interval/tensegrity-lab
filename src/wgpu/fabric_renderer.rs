@@ -42,7 +42,7 @@ impl FabricRenderer {
     }
 
     /// Several fabrics, each placed where it stands, drawn plainly.
-    pub fn update_placed(&mut self, wgpu: &Wgpu, fabrics: &[(&Fabric, glam::Mat4)], sensors: &[(glam::Vec3, glam::Vec3)]) {
+    pub fn update_placed(&mut self, wgpu: &Wgpu, fabrics: &[(&[crate::wgpu::cylinder_renderer::CylinderInstance], glam::Mat4)], sensors: &[(glam::Vec3, glam::Vec3)]) {
         self.cylinder_renderer.update_placed(wgpu, fabrics, sensors);
     }
 

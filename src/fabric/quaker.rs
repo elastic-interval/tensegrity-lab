@@ -4,9 +4,12 @@
 //! middle of a strut, read `SAMPLING` times a second, and it tells the
 //! drums where to go, a DMX frame at a time. It never sees the fabric.
 //!
-//! For now it only listens: still a moment, then one quick swing of the
-//! deck side to side, fore and aft, and twisting, each heard ringing down,
-//! and then still.
+//! It listens first: still a moment, then one quick swing of the deck side
+//! to side, fore and aft, and twisting, each heard ringing down, for the
+//! piece's own swings. Then it tries moves at each, and as each plays
+//! steadily, draws the figure each sensor makes, like a pen in space. Of
+//! those, the largest it can tell apart are its signature moves, and it
+//! plays them in turn, letting the piece ring still between.
 
 use crate::fabric::cue::{Cue, Ways, DMX_RATE, FORE, SIDE, TWIST, ZERO};
 use crate::fabric::{Fabric, JointKey};
@@ -70,21 +73,252 @@ fn noise(random: &mut ChaCha8Rng) -> f32 {
     NOISE * (-2.0 * a.ln()).sqrt() * (TAU * b).cos()
 }
 
-/// What the Quaker is doing.
+/// What the Quaker is doing: waiting to begin, kicking the deck one way and
+/// listening, trying one of its moves, playing one of its signature moves,
+/// its signature found, or now and then instead trying a variation of one,
+/// the signature move to play after it said.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Doing {
     Waiting,
     Kicking(usize),
-    Listened,
+    Trying(usize),
+    Playing(usize),
+    Exploring(usize),
 }
+
+/// Where a move tried has got to: still settling in or being drawn, drawn
+/// just now, or rested after it.
+enum Trial {
+    Going,
+    Drawn(Move),
+    Rested,
+}
+
+/// A move: the deck swung at one of the piece's own swings, a way or two
+/// at once, as a cue makes it.
+#[derive(Clone, Debug)]
+pub struct Move {
+    /// The cue as the drive was turned to, once it swung as it should.
+    pub cue: Cue,
+    /// What the sensors drew while it played steadily.
+    pub figure: Figure,
+    /// How readily the piece swings so: the figure's size for each DMX
+    /// value the drums reach, metres.
+    pub ease: f32,
+}
+
+/// A move's drive turned up or down, a swing at a time, until its sensors
+/// swing `SWING`: the drive's share of the move as tried, and each sensor's
+/// swing at the move's speed, heard as it goes (the readings at the swing's
+/// pace, in step and a quarter out of step, smoothed over `FOLLOWING`
+/// swings), gravity and the strut's lean taken out first (`STEADY`).
+#[derive(Clone, Debug)]
+struct Gain {
+    base: Cue,
+    gain: f32,
+    steady: Vec<Option<Vec3>>,
+    heard: Vec<(Vec3, Vec3)>,
+    swings: usize,
+}
+
+impl Gain {
+    fn new(base: Cue) -> Gain {
+        Gain { base, gain: 1.0, steady: Vec::new(), heard: Vec::new(), swings: 0 }
+    }
+
+    fn cue(&self) -> Cue {
+        let Cue { period, reach, timing, pulse, .. } = &self.base;
+        Cue::new(*period, reach.map(|each| each * self.gain), *timing, *pulse)
+    }
+
+    /// How far its sensors swing at the move's speed, the farthest of them.
+    fn swing(&self) -> f32 {
+        let omega = TAU / self.base.seconds();
+        let swing = |(inphase, quarter): &(Vec3, Vec3)| (*inphase * *inphase + *quarter * *quarter).map(f32::sqrt).length() * 2.0 / (omega * omega);
+        self.heard.iter().map(swing).fold(0.0, f32::max)
+    }
+
+    /// The most it can be turned up: no drum past `DRUM_MOST` from its
+    /// middle.
+    fn most(&self) -> f32 {
+        let Cue { reach, timing, .. } = &self.base;
+        let farthest = (0..FIGURE_BINS)
+            .map(|bin| {
+                let along = bin as f32 / FIGURE_BINS as f32;
+                let ways: Ways = [0, 1, 2].map(|way| reach[way] * (TAU * (along + timing[way])).sin());
+                Cue::drums(ways).iter().map(|drum| drum.abs()).fold(0.0, f32::max)
+            })
+            .fold(0.0, f32::max);
+        DRUM_MOST / farthest.max(1e-6)
+    }
+
+    /// Readings `elapsed` into the move, `dt` apart: the cue to play now, if
+    /// the drive was turned, once a swing, while it may still turn.
+    fn hear(&mut self, elapsed: f32, dt: f32, readings: &[Vec3], turning: bool) -> Option<Cue> {
+        let period = self.base.seconds();
+        let (sin, cos) = (TAU * elapsed / period).sin_cos();
+        let follow = (dt / (FOLLOWING * period)).min(1.0);
+        self.heard.resize(readings.len(), (Vec3::ZERO, Vec3::ZERO));
+        self.steady.resize(readings.len(), None);
+        let settle = (dt / (STEADY * period)).min(1.0);
+        for (((inphase, quarter), steady), reading) in self.heard.iter_mut().zip(&mut self.steady).zip(readings) {
+            let steady = steady.get_or_insert(*reading);
+            *steady += (*reading - *steady) * settle;
+            let reading = *reading - *steady;
+            *inphase += (reading * cos - *inphase) * follow;
+            *quarter += (reading * sin - *quarter) * follow;
+        }
+        let swung = (elapsed / period) as usize;
+        if !turning || swung <= self.swings || elapsed < FOLLOWING * period {
+            return None;
+        }
+        self.swings = swung;
+        let wanted = (SWING / self.swing().max(1e-4)).sqrt().clamp(0.7, 1.4);
+        let mut gain = (self.gain * wanted).clamp(GAIN_LEAST, self.most());
+        let followable = |gain: f32| Gain { gain, ..self.clone() }.cue().followable();
+        while gain > GAIN_LEAST && !followable(gain) {
+            gain *= 0.9;
+        }
+        ((gain - self.gain).abs() > 0.02 * self.gain).then(|| {
+            self.gain = gain;
+            self.cue()
+        })
+    }
+}
+
+/// The loop each sensor draws in one swing of a move, like a pen in space:
+/// `FIGURE_BINS` places, one after another round the swing, every sensor's
+/// in turn, metres, in each sensor's own axes.
+#[derive(Clone, Debug, Default)]
+pub struct Figure {
+    pub places: Vec<Vec3>,
+}
+
+impl Figure {
+    /// From what the sensors read, `readings[sensor]`, each at `phases`, its
+    /// place in the swing, 0 to 1, as the deck swings every `period`.
+    fn drawn(readings: &[Vec<Vec3>], phases: &[f32], period: f32) -> Figure {
+        let mut places = Vec::new();
+        for track in readings {
+            let mut folded = vec![(Vec3::ZERO, 0); FIGURE_BINS];
+            for (reading, phase) in track.iter().zip(phases) {
+                let bin = (phase * FIGURE_BINS as f32) as usize % FIGURE_BINS;
+                folded[bin] = (folded[bin].0 + *reading, folded[bin].1 + 1);
+            }
+            let felt: Vec<Vec3> = folded.iter().map(|(sum, count)| *sum / (*count).max(1) as f32).collect();
+            let mean = felt.iter().sum::<Vec3>() / FIGURE_BINS as f32;
+            // Each harmonic of how hard it was moved, over its own ω², is how
+            // far it moved.
+            let mut moved = vec![Vec3::ZERO; FIGURE_BINS];
+            for harmonic in 1..=HARMONICS {
+                let (mut re, mut im) = (Vec3::ZERO, Vec3::ZERO);
+                for (bin, felt) in felt.iter().enumerate() {
+                    let (sin, cos) = (TAU * (harmonic * bin) as f32 / FIGURE_BINS as f32).sin_cos();
+                    (re, im) = (re + (*felt - mean) * cos, im + (*felt - mean) * sin);
+                }
+                let omega = TAU * harmonic as f32 / period;
+                for (bin, place) in moved.iter_mut().enumerate() {
+                    let (sin, cos) = (TAU * (harmonic * bin) as f32 / FIGURE_BINS as f32).sin_cos();
+                    *place -= (re * cos + im * sin) * 2.0 / FIGURE_BINS as f32 / (omega * omega);
+                }
+            }
+            places.extend(moved);
+        }
+        Figure { places }
+    }
+
+    /// How far it reaches from its middle, at most.
+    pub fn size(&self) -> f32 {
+        self.places.iter().map(|place| place.length()).fold(0.0, f32::max)
+    }
+
+    /// How alike two figures' shapes are, whatever their size, wherever in
+    /// the swing they start and whichever way round they go: one for the
+    /// same, zero for nothing alike.
+    pub fn alike(&self, other: &Figure) -> f32 {
+        let norm = |figure: &Figure| figure.places.iter().map(|place| place.length_squared()).sum::<f32>().sqrt().max(1e-12);
+        let (na, nb) = (norm(self), norm(other));
+        let sensors = self.places.len() / FIGURE_BINS;
+        if sensors == 0 || other.places.len() != self.places.len() {
+            return 0.0;
+        }
+        let at = |figure: &Figure, sensor: usize, bin: usize| figure.places[sensor * FIGURE_BINS + bin % FIGURE_BINS];
+        let mut best = 0.0f32;
+        for shift in 0..FIGURE_BINS {
+            for reversed in [false, true] {
+                let mut dot = 0.0;
+                for sensor in 0..sensors {
+                    for bin in 0..FIGURE_BINS {
+                        let theirs = if reversed { FIGURE_BINS - bin + shift } else { bin + shift };
+                        dot += at(self, sensor, bin).dot(at(other, sensor, theirs));
+                    }
+                }
+                best = best.max(dot.abs() / (na * nb));
+            }
+        }
+        best
+    }
+}
+
+/// Places round a swing in a figure, and the harmonics drawn.
+pub const FIGURE_BINS: usize = 24;
+const HARMONICS: usize = 3;
+/// How many of the piece's swings it tries moves at, and those only
+/// between so many seconds: slower ones it can't tell from drift in its
+/// listening, nor the drums drive; quicker ones the drums can't follow.
+const SWINGS: usize = 5;
+const DRIVABLE: (f32, f32) = (0.4, 2.5);
+/// How far a move swings the deck each way, at the drums, DMX values.
+const REACH: f32 = 50.0;
+/// How far each move should swing its sensors, metres, the drive turned
+/// until it does, but no drum past so far from its middle, DMX values, nor
+/// turned below a share of the move as first tried; and how many swings
+/// the swing heard is smoothed over.
+const SWING: f32 = 0.04;
+const DRUM_MOST: f32 = 120.0;
+const GAIN_LEAST: f32 = 0.2;
+const FOLLOWING: f32 = 2.0;
+const STEADY: f32 = 4.0;
+/// A move settles in for so many swings, and is drawn for so many, but
+/// never less than so many seconds; then the piece is let ring still.
+const SETTLING: (f32, f32) = (8.0, 10.0);
+const DRAWING: (f32, f32) = (4.0, 4.0);
+const RESTING: f32 = 4.0;
+/// Each signature move is played so long, then the piece is let ring still;
+/// and after each, this is the chance of trying a variation of one next.
+const SHOWING: f32 = 15.0;
+const EXPLORING: f64 = 0.3;
+/// Two moves are told apart when their figures are less alike than this:
+/// by their shapes, not their speeds, as the same figure drawn quicker is
+/// hardly another move.
+pub const DISTINCT: f32 = 0.6;
+/// A move is in the signature only if its figure reaches at least this
+/// share of `SWING`, and there are at most so many.
+const SEEN: f32 = 0.5;
+pub const SIGNATURE: usize = 5;
 
 #[derive(Clone, Debug)]
 pub struct Quaker {
     doing: Doing,
     since: f32,
-    kick: Option<Cue>,
+    playing: Option<Cue>,
     /// What each sensor read through each kick's ring-down.
     heard: Vec<Vec<Vec<Vec3>>>,
+    /// The moves to try, those tried, and what the sensors read while the
+    /// one being tried was drawn, with its place in the swing.
+    moves: Vec<Cue>,
+    tried: Vec<Move>,
+    drawing: (Vec<Vec<Vec3>>, Vec<f32>),
+    /// The drive of the move playing, turned to swing as it should.
+    gain: Option<Gain>,
+    heard_at: f32,
+    /// Its signature moves, most distinct; the move being tried now; how
+    /// many times what it found playing has changed its signature; and its
+    /// own chance, for exploring.
+    signature: Vec<Move>,
+    trial: Option<Cue>,
+    learned: usize,
+    random: ChaCha8Rng,
 }
 
 impl Default for Quaker {
@@ -95,48 +329,227 @@ impl Default for Quaker {
 
 impl Quaker {
     pub fn new() -> Quaker {
-        Quaker { doing: Doing::Waiting, since: 0.0, kick: None, heard: Vec::new() }
+        Quaker {
+            doing: Doing::Waiting,
+            since: 0.0,
+            playing: None,
+            heard: Vec::new(),
+            moves: Vec::new(),
+            tried: Vec::new(),
+            drawing: (Vec::new(), Vec::new()),
+            gain: None,
+            heard_at: 0.0,
+            signature: Vec::new(),
+            trial: None,
+            learned: 0,
+            random: ChaCha8Rng::seed_from_u64(11),
+        }
     }
 
     /// Readings from its sensors at `now`, seconds since it was switched on.
     pub fn hear(&mut self, now: f32, readings: &[Vec3]) {
+        let elapsed = now - self.since;
+        let dt = (now - std::mem::replace(&mut self.heard_at, now)).max(0.0);
         match self.doing {
-            Doing::Waiting if now - self.since >= STILL => self.kick(now, 0),
+            Doing::Waiting if elapsed >= STILL => self.kick(now, 0),
             Doing::Kicking(way) => {
                 let listening = self.heard.last_mut().unwrap();
                 listening.resize(readings.len(), Vec::new());
                 for (heard, reading) in listening.iter_mut().zip(readings) {
                     heard.push(*reading);
                 }
-                if now - self.since >= LISTENING {
+                if elapsed >= LISTENING {
                     match way + 1 {
                         next @ 1..=2 => self.kick(now, next),
-                        _ => (self.doing, self.kick) = (Doing::Listened, None),
+                        _ => {
+                            let drivable = |period: &f32| (DRIVABLE.0..=DRIVABLE.1).contains(period);
+                            let swings: Vec<f32> = self.swings(SWINGS + 3).into_iter().filter(drivable).take(SWINGS).collect();
+                            self.moves = swings.iter().flat_map(|&period| moves(period)).collect();
+                            self.next_move(now, 0);
+                        }
                     }
                 }
             }
+            Doing::Trying(index) => match self.trial(elapsed, dt, readings) {
+                Trial::Drawn(tried) => self.tried.push(tried),
+                Trial::Rested => self.next_move(now, index + 1),
+                Trial::Going => {}
+            },
+            Doing::Playing(index) => {
+                if let Some(turned) = self.gain.as_mut().and_then(|gain| gain.hear(elapsed, dt, readings, elapsed < SHOWING)) {
+                    self.playing = Some(turned);
+                }
+                if elapsed >= SHOWING && self.playing.is_some() {
+                    self.playing = None;
+                } else if elapsed >= SHOWING + RESTING {
+                    if self.random.gen_bool(EXPLORING) {
+                        self.explore(now, index + 1);
+                    } else {
+                        self.show(now, index + 1);
+                    }
+                }
+            }
+            Doing::Exploring(next) => match self.trial(elapsed, dt, readings) {
+                Trial::Drawn(found) => self.consider(found),
+                Trial::Rested => self.show(now, next),
+                Trial::Going => {}
+            },
             _ => {}
         }
     }
 
+    /// The move being tried, `elapsed` into it, readings `dt` apart: its
+    /// drive turned while it settles in, its figure drawn, and then rest.
+    fn trial(&mut self, elapsed: f32, dt: f32, readings: &[Vec3]) -> Trial {
+        let period = self.trial.as_ref().map_or(1.0, Cue::seconds);
+        let settled = (SETTLING.0 * period).max(SETTLING.1);
+        let drawn = settled + ((DRAWING.0 * period).max(DRAWING.1) / period).ceil() * period;
+        if let Some(turned) = self.gain.as_mut().and_then(|gain| gain.hear(elapsed, dt, readings, elapsed < settled)) {
+            self.playing = Some(turned);
+        }
+        if elapsed >= settled && elapsed < drawn {
+            let (tracks, phases) = &mut self.drawing;
+            tracks.resize(readings.len(), Vec::new());
+            for (track, reading) in tracks.iter_mut().zip(readings) {
+                track.push(*reading);
+            }
+            phases.push((elapsed / period).fract());
+            Trial::Going
+        } else if elapsed >= drawn && self.playing.is_some() {
+            let (tracks, phases) = std::mem::take(&mut self.drawing);
+            let (cue, figure) = (self.gain.take().unwrap().cue(), Figure::drawn(&tracks, &phases, period));
+            let reach = cue.frames.iter().flatten().map(|&value| (value as f32 - ZERO as f32).abs()).fold(1.0, f32::max);
+            self.playing = None;
+            Trial::Drawn(Move { ease: figure.size() / reach, cue, figure })
+        } else if elapsed >= drawn + RESTING {
+            Trial::Rested
+        } else {
+            Trial::Going
+        }
+    }
+
+    /// Try `cue` from `now`.
+    fn begin_trial(&mut self, now: f32, cue: Cue) {
+        self.since = now;
+        self.drawing = (Vec::new(), Vec::new());
+        self.gain = Some(Gain::new(cue.clone()));
+        (self.trial, self.playing) = (Some(cue.clone()), Some(cue));
+    }
+
+    /// A variation on one of its signature moves tried, from `now`, the
+    /// signature move `next` played after it.
+    fn explore(&mut self, now: f32, next: usize) {
+        let parent = self.signature[self.random.gen_range(0..self.signature.len())].cue.clone();
+        let child = (0..10).map(|_| vary(&parent, &mut self.random)).find(Cue::followable).unwrap_or(parent);
+        self.begin_trial(now, child);
+        self.doing = Doing::Exploring(next);
+    }
+
+    /// A move found exploring, perhaps kept: unlike every signature move,
+    /// it joins them, or takes the place of the one the piece swings to
+    /// least readily if it is readier; like one of them, it takes that
+    /// one's place if the piece swings to it more readily.
+    fn consider(&mut self, found: Move) {
+        self.tried.push(found.clone());
+        if found.figure.size() < SEEN * SWING {
+            return;
+        }
+        let alike: Vec<usize> = (0..self.signature.len()).filter(|&index| !distinct(&self.signature[index], &found)).collect();
+        let replaced = match alike[..] {
+            [] if self.signature.len() < SIGNATURE => {
+                self.signature.push(found);
+                true
+            }
+            [] => {
+                let least = (0..self.signature.len()).min_by(|&a, &b| self.signature[a].ease.total_cmp(&self.signature[b].ease)).unwrap();
+                let readier = found.ease > self.signature[least].ease;
+                if readier {
+                    self.signature[least] = found;
+                }
+                readier
+            }
+            [index] if found.ease > self.signature[index].ease => {
+                self.signature[index] = found;
+                true
+            }
+            _ => false,
+        };
+        self.learned += replaced as usize;
+    }
+
+    /// How many times what it found playing has changed its signature.
+    pub fn learned(&self) -> usize {
+        self.learned
+    }
+
+    /// Play the signature move `index`, round again past the last.
+    fn show(&mut self, now: f32, index: usize) {
+        let index = index % self.signature.len().max(1);
+        self.since = now;
+        self.gain = self.signature.get(index).map(|signed| Gain::new(signed.cue.clone()));
+        (self.doing, self.playing) = (Doing::Playing(index), self.gain.as_ref().map(Gain::cue));
+    }
+
     fn kick(&mut self, now: f32, way: usize) {
         let ways: [Ways; 3] = [SIDE, FORE, TWIST];
-        self.kick = Some(Cue::new(KICK, ways[way].map(|each| each * KICK_REACH), [0.0; 3], Some((1, LISTENING))));
+        self.playing = Some(Cue::new(KICK, ways[way].map(|each| each * KICK_REACH), [0.0; 3], Some((1, LISTENING))));
         (self.doing, self.since) = (Doing::Kicking(way), now);
         self.heard.push(Vec::new());
     }
 
+    /// Try the move `index`, or with none left, choose the signature.
+    fn next_move(&mut self, now: f32, index: usize) {
+        self.since = now;
+        match self.moves.get(index).cloned() {
+            Some(cue) => {
+                self.begin_trial(now, cue);
+                self.doing = Doing::Trying(index);
+            }
+            None => {
+                self.signature = signature(&self.tried);
+                self.show(now, 0);
+            }
+        }
+    }
+
     /// The DMX frame for the drums at `now`.
     pub fn frame(&self, now: f32) -> [u8; 3] {
-        match &self.kick {
-            Some(kick) if now - self.since < kick.seconds() => kick.frames[((now - self.since) * DMX_RATE) as usize % kick.frames.len()],
+        let elapsed = now - self.since;
+        match &self.playing {
+            Some(cue) if matches!(self.doing, Doing::Trying(_) | Doing::Playing(_) | Doing::Exploring(_)) || elapsed < cue.seconds() => cue.frames[(elapsed * DMX_RATE) as usize % cue.frames.len()],
             _ => [ZERO; 3],
         }
     }
 
     /// Whether it has heard all it listens for.
     pub fn listened(&self) -> bool {
-        self.doing == Doing::Listened
+        !matches!(self.doing, Doing::Waiting | Doing::Kicking(_))
+    }
+
+    /// What it is doing, in a few words.
+    pub fn stage(&self) -> String {
+        match self.doing {
+            Doing::Waiting => "waiting".to_string(),
+            Doing::Kicking(way) => format!("listening {}", ["side", "fore", "twist"][way]),
+            Doing::Trying(index) => format!("trying {} of {}", index + 1, self.moves.len()),
+            Doing::Playing(index) => format!("playing {} of {}", (b'A' + index as u8) as char, self.signature.len()),
+            Doing::Exploring(_) => format!("exploring, {} learned", self.learned),
+        }
+    }
+
+    /// Whether it has found its signature.
+    pub fn signed(&self) -> bool {
+        matches!(self.doing, Doing::Playing(_) | Doing::Exploring(_))
+    }
+
+    /// Its signature moves, largest first.
+    pub fn signature(&self) -> &[Move] {
+        &self.signature
+    }
+
+    /// Every move it tried.
+    pub fn tried(&self) -> &[Move] {
+        &self.tried
     }
 
     /// The swings it has heard, periods, strongest first: where what its
@@ -156,6 +569,62 @@ impl Quaker {
         }
         peaks(&power, most).into_iter().map(|bin| 1.0 / bins[bin]).collect()
     }
+}
+
+/// The moves tried at a swing every `period`: swaying side to side, fore
+/// and aft, twisting and circling; and jolting, a kick at the start of each
+/// swing and then still, side, fore and twisting, as quakes do.
+fn moves(period: f32) -> Vec<Cue> {
+    let swaying = [(SIDE, [0.0; 3]), (FORE, [0.0; 3]), (TWIST, [0.0; 3]), ([0.7, 0.7, 0.0], [0.0, 0.25, 0.0])];
+    let swaying = swaying.into_iter().map(|(way, timing)| Cue::new(period, way.map(|each| each * REACH), timing, None));
+    let jolting = [SIDE, FORE, TWIST].into_iter().filter(|_| period > KICK).map(|way| Cue::new(KICK, way.map(|each| each * REACH), [0.0; 3], Some((1, period - KICK))));
+    swaying.chain(jolting).filter(Cue::followable).collect()
+}
+
+/// A variation on `cue`: its swing slower or quicker, or its jolts further
+/// apart or closer; one way's timing slid; one way reaching further or
+/// less, begun or left out; or side and fore turned a little.
+fn vary(cue: &Cue, random: &mut ChaCha8Rng) -> Cue {
+    let (mut period, mut reach, mut timing, mut pulse) = (cue.period, cue.reach, cue.timing, cue.pulse);
+    let way = random.gen_range(0..3);
+    match random.gen_range(0..4) {
+        0 => match &mut pulse {
+            Some((_, hold)) => *hold = (*hold * random.gen_range(0.8..1.25)).max(0.05),
+            None => period *= random.gen_range(0.92..1.08),
+        },
+        1 => timing[way] = (timing[way] + random.gen_range(-0.25..0.25)).rem_euclid(1.0),
+        2 => {
+            reach[way] = if reach[way] == 0.0 { random.gen_range(-REACH..REACH) / 2.0 } else { reach[way] * random.gen_range(0.0..1.5) };
+            if reach.iter().all(|each| each.abs() < 1.0) {
+                reach = cue.reach;
+            }
+        }
+        _ => {
+            let (sin, cos) = random.gen_range(-0.4f32..0.4).sin_cos();
+            (reach[0], reach[1]) = (reach[0] * cos - reach[1] * sin, reach[0] * sin + reach[1] * cos);
+        }
+    }
+    Cue::new(period, reach, timing, pulse)
+}
+
+/// Two moves told apart: their figures unlike.
+pub fn distinct(a: &Move, b: &Move) -> bool {
+    a.figure.alike(&b.figure) < DISTINCT
+}
+
+/// The signature among `tried`: those the piece swings to most readily
+/// first, each kept only if told apart from all kept and swinging near
+/// enough as far as it should, at most `SIGNATURE`.
+fn signature(tried: &[Move]) -> Vec<Move> {
+    let mut readiest: Vec<&Move> = tried.iter().filter(|tried| tried.figure.size() >= SEEN * SWING).collect();
+    readiest.sort_by(|a, b| b.ease.total_cmp(&a.ease));
+    let mut kept: Vec<Move> = Vec::new();
+    for candidate in readiest {
+        if kept.len() < SIGNATURE && kept.iter().all(|kept| distinct(kept, candidate)) {
+            kept.push(candidate.clone());
+        }
+    }
+    kept
 }
 
 /// The spectrum looked at: these many steps of `STEP` hertz from `LOWEST`.
@@ -226,5 +695,44 @@ impl Quaking {
         let (at, from, to) = self.framed;
         let along = ((now - at) * DMX_RATE).clamp(0.0, 1.0);
         [0, 1, 2].map(|drum| (from[drum] as f32 + (to[drum] as f32 - from[drum] as f32) * along - ZERO as f32) * crate::fabric::cue::PER_VALUE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a sensor at `place(t)` would read, every sample over `seconds`.
+    fn felt(place: impl Fn(f32) -> Vec3, seconds: f32, period: f32) -> (Vec<Vec3>, Vec<f32>) {
+        let dt = 1.0 / SAMPLING;
+        let samples = (seconds * SAMPLING) as usize;
+        let acceleration = |t: f32| (place(t + dt) - 2.0 * place(t) + place(t - dt)) / (dt * dt);
+        let readings = (0..samples).map(|i| acceleration(i as f32 * dt)).collect();
+        let phases = (0..samples).map(|i| (i as f32 * dt / period).fract()).collect();
+        (readings, phases)
+    }
+
+    /// A line across a circle's plane and the circle are told apart, as are
+    /// lines different ways; the same circle, begun elsewhere, going the
+    /// other way round, or larger, is alike; and a figure's size is how far
+    /// the pen went. (A line in the circle's own plane is 0.71 alike: by
+    /// shape alone, half a circle.)
+    #[test]
+    fn figures_tell_moves_apart() {
+        let period = 0.8;
+        let omega = TAU / period;
+        let figure = |place: &dyn Fn(f32) -> Vec3| {
+            let (readings, phases) = felt(place, 8.0, period);
+            Figure::drawn(&[readings], &phases, period)
+        };
+        let line = figure(&|t| Vec3::Y * 0.03 * (omega * t).sin());
+        let across = figure(&|t| Vec3::X * 0.03 * (omega * t).sin());
+        let circle = figure(&|t| Vec3::new((omega * t).cos(), 0.0, (omega * t).sin()) * 0.02);
+        let other_way = figure(&|t| Vec3::new((omega * t + 1.0).cos(), 0.0, -(omega * t + 1.0).sin()) * 0.05);
+        assert!((line.size() - 0.03).abs() < 0.003, "the line reaches {:.4} m", line.size());
+        assert!((circle.size() - 0.02).abs() < 0.002, "the circle reaches {:.4} m", circle.size());
+        assert!(line.alike(&circle) < DISTINCT, "a line and a circle are {:.2} alike", line.alike(&circle));
+        assert!(line.alike(&across) < DISTINCT, "lines different ways are {:.2} alike", line.alike(&across));
+        assert!(circle.alike(&other_way) > 0.95, "a circle and itself the other way round are {:.2} alike", circle.alike(&other_way));
     }
 }

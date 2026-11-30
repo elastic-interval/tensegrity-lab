@@ -93,7 +93,7 @@ impl CylinderRenderer {
         show_attachment_points: bool,
     ) {
         let instances =
-            self.create_instances_from_fabric(fabric, pick, render_style, show_attachment_points);
+            Self::create_instances_from_fabric(fabric, pick, render_style, show_attachment_points);
         self.num_instances = instances.len() as u32;
         // Update instance buffer if there are instances to render
         if self.num_instances > 0 {
@@ -107,13 +107,17 @@ impl CylinderRenderer {
         }
     }
 
-    /// Several fabrics, each placed where it stands, drawn plainly, and
-    /// `sensors`, each a sleeve from one end to the other, in the room.
-    pub fn update_placed(&mut self, wgpu: &Wgpu, fabrics: &[(&Fabric, Mat4)], sensors: &[(Vec3, Vec3)]) {
+    /// A fabric's cylinders, drawn plainly, where it stands itself.
+    pub fn plainly(fabric: &Fabric) -> Vec<CylinderInstance> {
+        Self::create_instances_from_fabric(fabric, &Pick::Nothing, &RenderStyle::Normal, false)
+    }
+
+    /// Several fabrics' cylinders (`plainly`), each placed where it stands,
+    /// and `sensors`, each a sleeve from one end to the other, in the room.
+    pub fn update_placed(&mut self, wgpu: &Wgpu, fabrics: &[(&[CylinderInstance], Mat4)], sensors: &[(Vec3, Vec3)]) {
         let mut instances = Vec::new();
-        for (fabric, place) in fabrics {
-            let drawn = self.create_instances_from_fabric(fabric, &Pick::Nothing, &RenderStyle::Normal, false);
-            instances.extend(drawn.into_iter().map(|instance| CylinderInstance {
+        for (drawn, place) in fabrics {
+            instances.extend(drawn.iter().map(|&instance| CylinderInstance {
                 start: place.transform_point3(instance.start.into()).into(),
                 end: place.transform_point3(instance.end.into()).into(),
                 ..instance
@@ -138,7 +142,6 @@ impl CylinderRenderer {
 
     // Create instances from fabric intervals - minimal CPU processing
     fn create_instances_from_fabric(
-        &self,
         fabric: &Fabric,
         pick: &Pick,
         render_style: &RenderStyle,

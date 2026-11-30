@@ -27,13 +27,23 @@ use winit::dpi::PhysicalSize;
 const CAPTION_MARGIN: f32 = 40.0;
 const CAPTION_COLOR: [f32; 4] = [0.45, 0.45, 0.45, 1.0];
 const CAPTION_SIZE: f32 = 26.0;
-/// What the gallery's buttons do: take the tour, turn the sound on or off,
-/// or, on the web, go to the site's home page, about the artist and the work.
+/// What the gallery's buttons do: enter it, with sound or without; take
+/// the tour, turn the sound on or off, or, on the web, go to the site's
+/// home page, about the artist and the work.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GalleryButton {
+    Enter { sound: bool },
     Tour,
     Sound,
     About,
+}
+
+/// The choice the gallery opens with, in the middle of the window.
+fn entrance() -> Vec<Button<GalleryButton>> {
+    vec![
+        Button::new("Enter with sound", GalleryButton::Enter { sound: true }).with_icon(Icon::Speaker { sounding: true }),
+        Button::new("Enter in silence", GalleryButton::Enter { sound: false }).with_icon(Icon::Speaker { sounding: false }),
+    ]
 }
 
 fn gallery_buttons(tour: Option<String>, (sound, sounding): (&str, bool)) -> Vec<Button<GalleryButton>> {
@@ -46,8 +56,10 @@ fn gallery_buttons(tour: Option<String>, (sound, sounding): (&str, bool)) -> Vec
     buttons
 }
 
-/// The tour's button, this far above the instructions.
+/// The tour's button, this far above the instructions; the entrance's
+/// buttons, ending this far below the window's middle.
 const TOUR_ABOVE: f32 = 50.0;
+const ENTRANCE_BELOW: f32 = 30.0;
 
 // From the window's sides, and from its bottom, clear of the time.
 const BUTTON_MARGIN: f32 = 50.0;
@@ -450,7 +462,7 @@ impl Scene {
             self.signs = Some(SignRenderer::new(&self.wgpu, gallery::PIECES));
         }
         self.sky_renderer.update_time(&self.wgpu.queue, delta_seconds);
-        let placed: Vec<_> = gallery.pieces.iter().map(|piece| (&piece.fabric, piece.place)).collect();
+        let placed: Vec<_> = gallery.pieces.iter().map(|piece| (&piece.seen.cylinders[..], piece.place)).collect();
         self.fabric_renderer.update_placed(&self.wgpu, &placed, &gallery.sensors());
         self.wgpu.update_lights(gallery.lights());
         let spots = gallery.spots();
@@ -469,15 +481,12 @@ impl Scene {
         self.surface_renderer.set_gallery(&self.wgpu.device, &vertices);
         let label = gallery.tour_button();
         let text_renderer = &mut self.text_renderer;
-        self.tour_text = self.tour.lay_out(
-            &self.wgpu,
-            &mut |section| text_renderer.glyph_bounds(section),
-            vec![gallery_buttons(label, gallery.sound_button())],
-            0.0,
-            width,
-            height - CAPTION_MARGIN - TOUR_ABOVE,
-            false,
-        );
+        let (buttons, bottom) = if gallery.entered() {
+            (gallery_buttons(label, gallery.sound_button()), height - CAPTION_MARGIN - TOUR_ABOVE)
+        } else {
+            (entrance(), height / 2.0 + ENTRANCE_BELOW)
+        };
+        self.tour_text = self.tour.lay_out(&self.wgpu, &mut |section| text_renderer.glyph_bounds(section), vec![buttons], 0.0, width, bottom, false);
         self.render(false, false, Some(spots.views))
     }
 
