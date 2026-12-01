@@ -17,3 +17,6 @@ baked*
 
 # Headless Hug exports, written to the repository root
 /HeadlessHug-*
+
+# Water Strider: Kay Ten for Blender and its renders (scripts/water_strider.py)
+/water-strider/

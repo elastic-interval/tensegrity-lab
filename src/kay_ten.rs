@@ -484,6 +484,28 @@ mod tests {
         assert!(moved < 0.01, "still moving {:.1} mm", moved * 1000.0);
     }
 
+    /// Kay Ten standing, for Blender (`scripts/water_strider.py`): writes
+    /// `water-strider/KayTen.json`, read by `scripts/tensegrity_fast_import.py`.
+    ///
+    /// ```
+    /// cargo test --release --lib export_kay_ten_for_blender -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore]
+    fn export_kay_ten_for_blender() {
+        use crate::animation_export::AnimationExporter;
+        let mut executor = FabricPlanExecutor::new(kay_ten_plan(KayTenShape::default()));
+        while !executor.is_complete() {
+            let _ = executor.iterate();
+        }
+        let fabric = &executor.fabric;
+        std::fs::create_dir_all("water-strider").expect("folder");
+        let written = AnimationExporter::new("water-strider/KayTen", 30.0).snapshot(fabric).expect("snapshot");
+        std::fs::rename(&written, "water-strider/KayTen.json").expect("renamed");
+        let height = fabric.joints.values().map(|j| j.location.y).fold(0.0, f32::max);
+        eprintln!("water-strider/KayTen.json: {:.2} m tall", height);
+    }
+
     /// Kay Ten's connector problems: colliding cable ends by joint,
     /// short cables, and its custom discs.
     ///
