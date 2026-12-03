@@ -366,3 +366,30 @@ mod medium {
         }
     }
 }
+
+#[cfg(test)]
+mod blender {
+    use crate::animation_export::AnimationExporter;
+    use crate::build::dsl::fabric_library::{self, FabricName};
+    use crate::build::dsl::fabric_plan_executor::FabricPlanExecutor;
+
+    /// Twisted Infinity as built, for the Mamidakis rendering
+    /// (scripts/mamidakis.py): writes mamidakis/TwistedInfinity.json.
+    /// ```bash
+    /// cargo test --release --lib export_twisted_infinity_for_blender -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore]
+    fn export_twisted_infinity_for_blender() {
+        let mut executor = FabricPlanExecutor::new(fabric_library::get_fabric_plan(FabricName::TwistedInfinity));
+        while !executor.is_complete() {
+            let _ = executor.iterate();
+        }
+        let fabric = &executor.fabric;
+        std::fs::create_dir_all("mamidakis").expect("folder");
+        let written = AnimationExporter::new("mamidakis/TwistedInfinity", 30.0).snapshot(fabric).expect("snapshot");
+        std::fs::rename(&written, "mamidakis/TwistedInfinity.json").expect("renamed");
+        let (low, high) = fabric.joints.values().fold((glam::Vec3::MAX, glam::Vec3::MIN), |(lo, hi), j| (lo.min(j.location), hi.max(j.location)));
+        eprintln!("mamidakis/TwistedInfinity.json: {} joints, {} intervals, from {low:.2} to {high:.2}", fabric.joints.len(), fabric.intervals.len());
+    }
+}
