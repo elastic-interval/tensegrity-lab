@@ -28,7 +28,7 @@ struct Instrument {
 
 /// The gallery's pieces in turn, each bell its own pitch, from a scale
 /// that doesn't clash (D, E, G, A, B): Open Claw, Headless Hug the deepest
-/// quakes and lowest bell, Kay Ten, Halo by Crane ringing longest,
+/// quakes and lowest bell, Water Strider, Halo by Crane ringing longest,
 /// Swagger short rumbles and the highest bell.
 const INSTRUMENTS: [Instrument; crate::gallery::PIECES] = [
     Instrument { thud: 48.0, rumble: 0.6, quake: 1.0, bell: 1318.5, ring: 0.7, chime: 0.5, level: 1.0 },

@@ -447,7 +447,7 @@ Important integration tests:
   estimated from the lowest joints before the build, fitted to where they
   land (`Quake::fit`); unless the plan chooses its table, in its own
   `scale`s so it grows with the piece (`FabricDimensions::with_table`:
-  Headless Hug, Open Claw, Kay Ten; the ignored `measure_tables` tells
+  Headless Hug, Open Claw, Water Strider; the ignored `measure_tables` tells
   how far each piece's feet reach). The motors play cues
   (`src/fabric/cue.rs`), smooth swings only: one period, and for each of
   the deck's ways of moving, side, fore and twist, a reach and a timing
@@ -515,9 +515,9 @@ Important integration tests:
   chooses the struts; `ring_down_gallery_pieces` finds the swings.
 - `src/fabric_smoke_test.rs` — `test_all_fabrics_build_medium`: every plan
   builds at Medium too, about 1.5 m tall, on its table.
-- `src/kay_ten.rs` — `kay_ten_is_buildable`: Kay Ten's connectors
+- `src/water_strider.rs` — `water_strider_is_buildable`: Water Strider's connectors
   have no collisions or short cables, none slack, none past 5.1 kN;
-  `kay_ten_stands_on_four_feet`. Ignored tools: load path, cable forces,
+  `water_strider_stands_on_four_feet`. Ignored tools: load path, cable forces,
   spacer sweep, connector problems, design candidates.
 - `src/physics_gpu/parity_test.rs` — CPU vs GPU numeric parity.
 - `src/connector/dimensions.rs` (inline `pivot_geometry_tests`) — derived dimension formulas.
@@ -531,10 +531,10 @@ cargo run --release -- --fabric "Halo by Crane"
 # Medium, on the wobble table (Quake starts its motor):
 cargo run --release -- --fabric "Headless Hug" --size medium
 
-# The gallery: Open Claw, Headless Hug and Kay Ten at Medium, with Halo by Crane and Swagger, each built in view on its table, lit from the start, one after another, each growing and shaped in `GROWING` (5 s) whatever its own time (`growing` on its station), pretensioned at `PRETENSING_PACE`, falling in real time, the next begun as it lands while it settles at `SETTLING_PACE`, Swagger first and then round the room, watched from the middle where the walk starts, looking at Swagger from the first frame, the view swinging to each in turn and at the end backing off to the far wall to see them all (until the visitor moves); at home, where alone Take the tour shows, a quiet half minute (`IDLE`), counted down in two digits on it, starts the tour, the button gone meanwhile and any move stopping it; the far wall is home, where the show and a tour end (each piece once, `TOUR_STAY` each) and where Stop the tour goes back to, in mid-air (each seed placed so its build is as far from the deck as from the ceiling; Swagger's moved across so it lands centred), the five tables alike, 1.4 m to the corners (Kay Ten made smaller to fit), at the corners of a pentagon, each facing its middle, a cable run on the floor joining them and off to the wall; a sign at the front of each deck with the piece's name (`wgpu/sign_renderer.rs`); a Tour button walks from piece to piece, a click on a piece walks there (Swagger a ten-twist column, not vulcanized, its foot frozen to the
+# The gallery: Open Claw, Headless Hug and Water Strider at Medium, with Halo by Crane and Swagger, each built in view on its table, lit from the start, one after another, each growing and shaped in `GROWING` (5 s) whatever its own time (`growing` on its station), pretensioned at `PRETENSING_PACE`, falling in real time, the next begun as it lands while it settles at `SETTLING_PACE`, Swagger first and then round the room, watched from the middle where the walk starts, looking at Swagger from the first frame, the view swinging to each in turn and at the end backing off to the far wall to see them all (until the visitor moves); at home, where alone Take the tour shows, a quiet half minute (`IDLE`), counted down in two digits on it, starts the tour, the button gone meanwhile and any move stopping it; the far wall is home, where the show and a tour end (each piece once, `TOUR_STAY` each) and where Stop the tour goes back to, in mid-air (each seed placed so its build is as far from the deck as from the ceiling; Swagger's moved across so it lands centred), the five tables alike, 1.4 m to the corners (Water Strider made smaller to fit), at the corners of a pentagon, each facing its middle, a cable run on the floor joining them and off to the wall; a sign at the front of each deck with the piece's name (`wgpu/sign_renderer.rs`); a Tour button walks from piece to piece, a click on a piece walks there (Swagger a ten-twist column, not vulcanized, its foot frozen to the
 # deck, loose enough to arch over until its top twist lies flat), a quarter taller, each on its
 # table playing its cues in turn, evolved at its size (`cues/gallery/`, by the ignored
-# `evolve_gallery_cues`; to swing about 60 mm, slowly; Open Claw keeps a fiftieth of its pretension, Headless Hug and Kay Ten a quarter, to sway, Halo by Crane all of it; `measure_gallery_motion` tells how each moves),
+# `evolve_gallery_cues`; to swing about 60 mm, slowly; Open Claw keeps a fiftieth of its pretension, Headless Hug and Water Strider a quarter, to sway, Halo by Crane all of it; `measure_gallery_motion` tells how each moves),
 # in a dark room 18 × 26 m walked through smoothly, as on a gimbal (two-finger swipe walks and turns, pinch rises and sinks, drag looks, or the arrows; on a touch screen a tap presses or picks, one finger looks, two pinch), tables skirted in
 # velvet, a spot in each deck throwing the piece's shadow up on the
 # ceiling (shadow maps, `wgpu/shadow_renderer.rs`), each playing a groove from

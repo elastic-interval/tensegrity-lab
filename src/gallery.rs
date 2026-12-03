@@ -113,7 +113,7 @@ const STATIONS: [Station; PIECES] = [
         resonances: &[1.72, 1.35, 0.96, 0.69, 0.62, 0.40],
     },
     Station {
-        name: FabricName::KayTen,
+        name: FabricName::WaterStrider,
         at: [-5.71, 1.85],
         facing: 108.0,
         taller: 0.95,
@@ -1272,7 +1272,7 @@ fn cues(name: FabricName) -> Vec<Cue> {
     quake::kept_cues(match name {
         FabricName::OpenClaw => include_str!("../cues/gallery/open-claw.txt"),
         FabricName::HeadlessHug => include_str!("../cues/gallery/headless-hug.txt"),
-        FabricName::KayTen => include_str!("../cues/gallery/kay-ten.txt"),
+        FabricName::WaterStrider => include_str!("../cues/gallery/water-strider.txt"),
         FabricName::HaloByCrane => include_str!("../cues/gallery/halo-by-crane.txt"),
         FabricName::Swagger => include_str!("../cues/gallery/swagger.txt"),
         _ => "",

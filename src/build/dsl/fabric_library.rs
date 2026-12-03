@@ -22,8 +22,8 @@ static PLANS: [OnceLock<FabricPlan>; 8] = [
 pub enum FabricName {
     #[strum(serialize = "Headless Hug")]
     HeadlessHug,
-    #[strum(serialize = "Kay Ten")]
-    KayTen,
+    #[strum(serialize = "Water Strider")]
+    WaterStrider,
     #[strum(serialize = "Open Claw")]
     OpenClaw,
     #[strum(serialize = "Halo by Crane")]
@@ -113,7 +113,7 @@ impl FabricName {
 
             HeadlessHug => headless_hug_plan(HeadlessHugShape::default()),
 
-            KayTen => kay_ten_plan(KayTenShape::default()),
+            WaterStrider => water_strider_plan(WaterStriderShape::default()),
 
             Diamond => self
                 .build(FabricDimensions::default())
@@ -400,19 +400,19 @@ pub fn headless_hug_plan(shape: HeadlessHugShape) -> FabricPlan {
         ])
 }
 
-/// Kay Ten's spacers: each front foot to the hind foot on its side,
+/// Water Strider's spacers: each front foot to the hind foot on its side,
 /// front foot to front foot and hind to hind, and the diagonals. `Default`
 /// is the design.
 #[derive(Clone, Copy, Debug)]
-pub struct KayTenShape {
+pub struct WaterStriderShape {
     pub along: Pct,
     pub across: Pct,
     pub crossed: Pct,
 }
 
-impl Default for KayTenShape {
+impl Default for WaterStriderShape {
     fn default() -> Self {
-        KayTenShape { along: Pct(50.0), across: Pct(165.0), crossed: Pct(95.0) }
+        WaterStriderShape { along: Pct(50.0), across: Pct(165.0), crossed: Pct(95.0) }
     }
 }
 
@@ -425,11 +425,11 @@ impl Default for KayTenShape {
 /// so their last struts still fit the short tube set. Pretensioned less than
 /// Headless Hug: standing on four feet doesn't unload its cables the way
 /// standing upright unloads Headless Hug's.
-pub fn kay_ten_plan(shape: KayTenShape) -> FabricPlan {
+pub fn water_strider_plan(shape: WaterStriderShape) -> FabricPlan {
     let leg = |face, label| on(face).column(3).shrink_by(Pct(9.0)).prism(Pct(400.0)).label(label);
     let (fore_left, fore_right) = (Foot(Side::Left), Foot(Side::Right));
     let (hind_left, hind_right) = (HindFoot(Side::Left), HindFoot(Side::Right));
-    FabricName::KayTen
+    FabricName::WaterStrider
         .build(
             FabricDimensions::default()
                 .with_altitude(M(4.0))

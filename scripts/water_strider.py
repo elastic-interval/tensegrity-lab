@@ -1,12 +1,12 @@
 """
-Water Strider: Kay Ten standing on four floats on an Amsterdam canal at
+Water Strider standing on four floats on an Amsterdam canal at
 night, lit from under the water, between quays of gabled canal houses with
 a bridge outlined in bulbs further along. With --swarm, a cluster of small
 Water Striders instead, each about 1.5 m tall with its own coloured light.
 
-Export Kay Ten first (writes water-strider/KayTen.json):
+Export Water Strider first (writes water-strider/WaterStrider.json):
 
-    cargo test --release --lib export_kay_ten_for_blender -- --ignored --nocapture
+    cargo test --release --lib export_water_strider_for_blender -- --ignored --nocapture
 
 Then, from the project folder, build the scene and render:
 
@@ -32,7 +32,7 @@ from mathutils import Vector
 
 PROJECT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 FOLDER = os.path.join(PROJECT, "water-strider")
-JSON = os.path.join(FOLDER, "KayTen.json")
+JSON = os.path.join(FOLDER, "WaterStrider.json")
 
 FPS = 30
 ORBIT_SECONDS = 16
@@ -84,12 +84,12 @@ def empty_scene():
     return scene
 
 
-def import_kay_ten():
+def import_water_strider():
     sys.path.insert(0, os.path.join(PROJECT, "scripts"))
     import tensegrity_fast_import
     tensegrity_fast_import.register()
     bpy.ops.tensegrity.fast_import_json(filepath=JSON, construction_mode=False)
-    collection = bpy.data.collections["Tensegrity_KayTen"]
+    collection = bpy.data.collections["Tensegrity_WaterStrider"]
     members = [o for o in collection.all_objects]
     return collection, members
 
@@ -922,7 +922,7 @@ def main():
     many = "--swarm" in said or close
     scene = empty_scene()
     frames = scene.frame_end
-    collection, members = import_kay_ten()
+    collection, members = import_water_strider()
     strider, upright = stand_up(members)
     dyneema(members)
     under = feet(members)
