@@ -66,9 +66,8 @@ SWARM_COLOURS = (
 )
 # Where each small strider floats, in units of one's spacing, and its turn.
 SWARM = (
-    (0.0, 0.0, 10), (1.05, 0.35, 75), (-1.0, 0.5, 140), (0.45, 1.2, 200),
-    (-0.5, -0.95, 260), (0.65, -1.0, 320), (-1.55, -0.35, 35), (1.7, -0.45, 95),
-    (-0.2, 2.15, 170),
+    (0.0, 0.0, 10), (1.05, 0.35, 75), (-1.0, 0.5, 140), (-0.5, -0.95, 260),
+    (0.65, -1.0, 320),
 )
 
 
@@ -783,7 +782,7 @@ def main():
     bridge(level)
     if many:
         spacing, cluster = swarm(collection, [strider, upright] + made, centre, level, top, reach, close)
-        height, distance, eye, aside, drop = SWARM_HEIGHT, 5.0 * spacing, 4.0, 0.1, 0.09
+        height, distance, eye, aside, drop = SWARM_HEIGHT, 4.0 * spacing, 3.4, 0.1, 0.14
     else:
         bob(strider)
         underwater_lights(level, under, top)
