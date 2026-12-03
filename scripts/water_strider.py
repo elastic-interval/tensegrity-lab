@@ -1,6 +1,8 @@
 """
-Water Strider: Kay Ten standing on four floats on a canal at night, lit
-from under the water, with the camera flying once around it.
+Water Strider: Kay Ten standing on four floats on an Amsterdam canal at
+night, lit from under the water, between quays of gabled canal houses with
+a bridge outlined in bulbs further along. With --swarm, a cluster of small
+Water Striders instead, each about 1.5 m tall with its own coloured light.
 
 Export Kay Ten first (writes water-strider/KayTen.json):
 
@@ -9,19 +11,23 @@ Export Kay Ten first (writes water-strider/KayTen.json):
 Then, from the project folder, build the scene and render:
 
     Blender -b --python scripts/water_strider.py -- --still     # water-strider/still.png
+    Blender -b --python scripts/water_strider.py -- --swarm --still   # water-strider/swarm.png
     Blender -b --python scripts/water_strider.py -- --movie     # water-strider/frames/0001.png …
     Blender -b --python scripts/water_strider.py -- --preview --still   # small and quick
 
-Either way it saves water-strider/WaterStrider.blend to open and adjust.
-Run in Blender's Scripting tab, it only builds the scene. The sky renders
-transparent, for blending onto a photograph; the water and its reflections
-render.
+Either way it saves water-strider/WaterStrider.blend (WaterStriders.blend
+for the swarm) to open and adjust. Run in Blender's Scripting tab, it only
+builds the scene. The still is seen from a boat along the canal toward the
+bridge; the movie flies once around.
 """
 
 import bpy
+import bmesh
 import math
 import os
+import random
 import sys
+from mathutils import Vector
 
 PROJECT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 FOLDER = os.path.join(PROJECT, "water-strider")
@@ -37,6 +43,32 @@ CAMERA_DISTANCE = 14.0
 CAMERA_HEIGHT = 1.8
 BOB = 0.012
 BOB_SECONDS = 4.5
+
+# The canal runs along y, its water between quay walls at x = ±CANAL.
+CANAL = 12.0
+QUAY_HEIGHT = 1.0
+STREET = 10.0
+CANAL_FROM, CANAL_TO = -60.0, 120.0
+BRIDGE_AT = 55.0
+LAMP_SPACING = 18.0
+SEED = 2026
+
+SWARM_HEIGHT = 1.5
+SWARM_LIGHT = 500
+SWARM_COLOURS = (
+    ((1.0, 0.15, 0.1), "Red"),
+    ((0.1, 1.0, 0.15), "Green"),
+    ((0.15, 0.2, 1.0), "Blue"),
+    ((1.0, 0.55, 0.1), "Amber"),
+    ((0.8, 0.1, 1.0), "Magenta"),
+    ((0.1, 0.8, 1.0), "Cyan"),
+)
+# Where each small strider floats, in units of one's spacing, and its turn.
+SWARM = (
+    (0.0, 0.0, 10), (1.05, 0.35, 75), (-1.0, 0.5, 140), (0.45, 1.2, 200),
+    (-0.5, -0.95, 260), (0.65, -1.0, 320), (-1.55, -0.35, 35), (1.7, -0.45, 95),
+    (-0.2, 2.15, 170),
+)
 
 
 def arguments():
@@ -59,7 +91,7 @@ def import_kay_ten():
     bpy.ops.tensegrity.fast_import_json(filepath=JSON, construction_mode=False)
     collection = bpy.data.collections["Tensegrity_KayTen"]
     members = [o for o in collection.all_objects]
-    return members
+    return collection, members
 
 
 def material(name, color, metallic=0.0, roughness=0.5, **inputs):
@@ -71,6 +103,44 @@ def material(name, color, metallic=0.0, roughness=0.5, **inputs):
     p.inputs["Roughness"].default_value = roughness
     for key, value in inputs.items():
         p.inputs[key].default_value = value
+    return m
+
+
+def glowing(name, color, strength):
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nodes = m.node_tree.nodes
+    nodes.remove(nodes["Principled BSDF"])
+    emission = nodes.new("ShaderNodeEmission")
+    emission.inputs["Color"].default_value = (*color, 1)
+    emission.inputs["Strength"].default_value = strength
+    m.node_tree.links.new(emission.outputs["Emission"], nodes["Material Output"].inputs["Surface"])
+    return m
+
+
+def brick(name, colour, mortar=(0.18, 0.17, 0.15)):
+    """Brick laid in courses on a wall in its object's x–z plane."""
+    m = material(name, colour, roughness=0.85)
+    nodes, links = m.node_tree.nodes, m.node_tree.links
+    p = nodes["Principled BSDF"]
+    coordinates = nodes.new("ShaderNodeTexCoord")
+    mapping = nodes.new("ShaderNodeMapping")
+    mapping.inputs["Rotation"].default_value = (math.radians(-90), 0, 0)
+    texture = nodes.new("ShaderNodeTexBrick")
+    texture.inputs["Color1"].default_value = (*colour, 1)
+    texture.inputs["Color2"].default_value = (*(c * 0.7 for c in colour), 1)
+    texture.inputs["Mortar"].default_value = (*mortar, 1)
+    texture.inputs["Scale"].default_value = 1.0
+    texture.inputs["Mortar Size"].default_value = 0.008
+    texture.inputs["Brick Width"].default_value = 0.22
+    texture.inputs["Row Height"].default_value = 0.065
+    bump = nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.3
+    links.new(coordinates.outputs["Object"], mapping.inputs["Vector"])
+    links.new(mapping.outputs["Vector"], texture.inputs["Vector"])
+    links.new(texture.outputs["Color"], p.inputs["Base Color"])
+    links.new(texture.outputs["Fac"], bump.inputs["Height"])
+    links.new(bump.outputs["Normal"], p.inputs["Normal"])
     return m
 
 
@@ -87,7 +157,7 @@ def stand_up(members):
         if o.parent is None:
             o.parent = upright
     bpy.context.view_layer.update()
-    return strider
+    return strider, upright
 
 
 def dyneema(members):
@@ -124,27 +194,26 @@ def floats(strider, under):
     return made
 
 
-def bob(strider):
+def bob(thing, rest=0.0, phase=0.0):
     """A slow heave and a little roll, as a float rides a still canal."""
-    for index, expression in (
-        (2, f"{BOB}*sin(frame*{2 * math.pi / (BOB_SECONDS * FPS):.5f})"),
-    ):
-        d = strider.driver_add("location", index).driver
-        d.expression = expression
+    d = thing.driver_add("location", 2).driver
+    d.expression = f"{rest:.4f}+{BOB}*sin(frame*{2 * math.pi / (BOB_SECONDS * FPS):.5f}+{phase:.3f})"
     for index, (amount, seconds) in enumerate(((0.004, 6.1), (0.003, 7.3))):
-        d = strider.driver_add("rotation_euler", index).driver
-        d.expression = f"{amount}*sin(frame*{2 * math.pi / (seconds * FPS):.5f})"
+        d = thing.driver_add("rotation_euler", index).driver
+        d.expression = f"{amount}*sin(frame*{2 * math.pi / (seconds * FPS):.5f}+{phase * (index + 2):.3f})"
 
 
 def water(level, frames):
+    """The canal's water between its quay walls, rippling, murky and
+    silted, running on past the bridge to the houses at its end."""
     bpy.ops.mesh.primitive_plane_add(size=1, location=(0, 0, level))
     surface = bpy.context.object
     surface.name = "Canal surface"
     ocean = surface.modifiers.new("Ripples", 'OCEAN')
     ocean.geometry_mode = 'GENERATE'
-    ocean.spatial_size = 40
-    ocean.repeat_x = 3
-    ocean.repeat_y = 3
+    ocean.spatial_size = 36
+    ocean.repeat_x = 1
+    ocean.repeat_y = 5
     ocean.resolution = 14
     ocean.wind_velocity = 1.5
     ocean.wave_scale = 0.08
@@ -157,16 +226,17 @@ def water(level, frames):
         for key in curve.keyframe_points:
             key.interpolation = 'LINEAR'
     bpy.ops.object.shade_smooth()
-    surface.location = (-60, -60, level)
+    surface.location = (0, CANAL_FROM + ocean.spatial_size / 2, level)
     surface.visible_shadow = False
     surface.data.materials.append(material(
         "Canal water", (0.02, 0.03, 0.03), roughness=0.03,
         **{"Transmission Weight": 1.0, "IOR": 1.333}))
 
-    bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, level - 1.35))
+    length = CANAL_TO - CANAL_FROM
+    bpy.ops.mesh.primitive_cube_add(size=1, location=(0, (CANAL_FROM + CANAL_TO) / 2, level - 1.35))
     murk = bpy.context.object
     murk.name = "Murk"
-    murk.scale = (120, 120, 2.5)
+    murk.scale = (2 * CANAL, length, 2.5)
     m = bpy.data.materials.new("Canal murk")
     m.use_nodes = True
     nodes, links = m.node_tree.nodes, m.node_tree.links
@@ -179,10 +249,295 @@ def water(level, frames):
     links.new(volume.outputs["Volume"], nodes["Material Output"].inputs["Volume"])
     murk.data.materials.append(m)
 
-    bpy.ops.mesh.primitive_plane_add(size=240, location=(0, 0, level - 2.6))
+    bpy.ops.mesh.primitive_plane_add(size=240, location=(0, 30, level - 2.6))
     bed = bpy.context.object
     bed.name = "Canal bed"
     bed.data.materials.append(material("Silt", (0.03, 0.035, 0.025), roughness=1.0))
+
+
+def box(name, low, high, mat):
+    centre = [(a + b) / 2 for a, b in zip(low, high)]
+    bpy.ops.mesh.primitive_cube_add(size=1, location=centre)
+    o = bpy.context.object
+    o.name = name
+    o.scale = [b - a for a, b in zip(low, high)]
+    o.data.materials.append(mat)
+    return o
+
+
+def quays(level):
+    """Brick quay walls with wet cobbled streets on top, along both sides
+    and across both ends."""
+    m = brick("Quay", (0.07, 0.035, 0.025))
+    nodes, links = m.node_tree.nodes, m.node_tree.links
+    p = nodes["Principled BSDF"]
+    street = nodes.new("ShaderNodeBsdfPrincipled")
+    street.inputs["Base Color"].default_value = (0.035, 0.035, 0.04, 1)
+    street.inputs["Roughness"].default_value = 0.3
+    geometry = nodes.new("ShaderNodeNewGeometry")
+    up = nodes.new("ShaderNodeSeparateXYZ")
+    top = nodes.new("ShaderNodeMath")
+    top.operation = 'GREATER_THAN'
+    top.inputs[1].default_value = 0.5
+    mix = nodes.new("ShaderNodeMixShader")
+    links.new(geometry.outputs["Normal"], up.inputs["Vector"])
+    links.new(up.outputs["Z"], top.inputs[0])
+    links.new(top.outputs["Value"], mix.inputs["Fac"])
+    links.new(p.outputs["BSDF"], mix.inputs[1])
+    links.new(street.outputs["BSDF"], mix.inputs[2])
+    links.new(mix.outputs["Shader"], nodes["Material Output"].inputs["Surface"])
+    low, high = level - 2.7, level + QUAY_HEIGHT
+    far = CANAL + STREET + 20
+    box("Quay east", (CANAL, CANAL_FROM - 30, low), (far, CANAL_TO + 30, high), m)
+    box("Quay west", (-far, CANAL_FROM - 30, low), (-CANAL, CANAL_TO + 30, high), m)
+    box("Quay north", (-CANAL, CANAL_TO, low), (CANAL, CANAL_TO + 30, high), m)
+    box("Quay south", (-CANAL, CANAL_FROM - 30, low), (CANAL, CANAL_FROM, high), m)
+
+
+class House:
+    """A canal house's front in its x–z plane, facing -y, its width along
+    x from 0, standing on the street at z = 0."""
+    GROUND = 3.6
+    STOREY = 3.0
+
+    def __init__(self, rnd, materials):
+        self.rnd = rnd
+        self.width = rnd.uniform(5.0, 8.5)
+        self.floors = rnd.choice((3, 4, 4, 5))
+        self.gable = rnd.choice(("step", "neck", "neck", "bell", "spout", "cornice", "cornice"))
+        self.wall = rnd.choice(materials["walls"])
+        self.lit = rnd.choice((0.05, 0.15, 0.3, 0.45))
+        self.materials = materials
+        self.bm = bmesh.new()
+        self.slots = [self.wall, materials["trim"], materials["dark glass"], materials["door"]] + materials["lit"]
+
+    def eaves(self):
+        return self.GROUND + self.STOREY * (self.floors - 1)
+
+    def outline(self):
+        w, h = self.width, self.eaves()
+        g = w * self.rnd.uniform(0.55, 0.7)
+        if self.gable == "step":
+            steps = ((1.0, 0.3), (0.87, 0.3), (0.87, 0.55), (0.74, 0.55), (0.74, 0.8),
+                     (0.61, 0.8), (0.61, 1.0), (0.39, 1.0), (0.39, 0.8), (0.26, 0.8),
+                     (0.26, 0.55), (0.13, 0.55), (0.13, 0.3), (0.0, 0.3))
+        elif self.gable == "neck":
+            steps = ((0.72, 0.0), (0.72, 0.8), (0.5, 1.0), (0.28, 0.8), (0.28, 0.0))
+        elif self.gable == "bell":
+            steps = [(0.85, 0.0)] + [
+                (0.5 + 0.35 * u, 0.15 + 0.85 * (1 - u * u)) for u in (1.0, 0.8, 0.6, 0.4, 0.2)
+            ] + [(0.55, 1.08), (0.45, 1.08)] + [
+                (0.5 - 0.35 * u, 0.15 + 0.85 * (1 - u * u)) for u in (0.2, 0.4, 0.6, 0.8, 1.0)
+            ] + [(0.15, 0.0)]
+        elif self.gable == "spout":
+            steps = ((0.5, 1.0),)
+        else:
+            g = 0.9
+            steps = ((1.0, 1.0), (0.0, 1.0))
+        self.top = h + g
+        self.gable_height = g
+        return [(0, 0), (w, 0), (w, h)] + [(x * w, h + z * g) for x, z in steps] + [(0, h)]
+
+    def solid(self, outline, depth):
+        bm = self.bm
+        front = [bm.verts.new((x, 0, z)) for x, z in outline]
+        back = [bm.verts.new((x, depth, z)) for x, z in outline]
+        bm.faces.new(front)
+        bm.faces.new(list(reversed(back)))
+        n = len(outline)
+        for i in range(n):
+            j = (i + 1) % n
+            bm.faces.new((front[j], front[i], back[i], back[j]))
+
+    def quad(self, x0, z0, x1, z1, y, slot):
+        bm = self.bm
+        f = bm.faces.new([bm.verts.new(v) for v in ((x0, y, z0), (x1, y, z0), (x1, y, z1), (x0, y, z1))])
+        f.material_index = slot
+
+    def window(self, cx, z0, w, h, rows=3):
+        """White frame, sash panes two across, lit or dark behind."""
+        self.quad(cx - w / 2 - 0.1, z0 - 0.1, cx + w / 2 + 0.1, z0 + h + 0.1, -0.04, 1)
+        if self.rnd.random() < self.lit:
+            slot = 4 + self.rnd.randrange(len(self.materials["lit"]))
+        else:
+            slot = 2
+        gap = 0.05
+        pane_w = (w - gap) / 2
+        pane_h = (h - gap * (rows - 1)) / rows
+        for c in range(2):
+            for r in range(rows):
+                x = cx - w / 2 + c * (pane_w + gap)
+                z = z0 + r * (pane_h + gap)
+                self.quad(x, z, x + pane_w, z + pane_h, -0.06, slot)
+
+    def build(self, name):
+        w = self.width
+        self.solid(self.outline(), 12.0)
+        for f in self.bm.faces:
+            f.material_index = 0
+        columns = max(2, round(w / 2.0))
+        xs = [w * (i + 0.5) / columns for i in range(columns)]
+        door = self.rnd.randrange(columns)
+        for i, x in enumerate(xs):
+            if i == door:
+                self.quad(x - 0.6, 0.0, x + 0.6, 2.6, -0.05, 3)
+                self.window(x, 2.75, 1.0, 0.6, rows=1)
+            else:
+                self.window(x, 0.8, 1.15, 2.3)
+        for floor in range(1, self.floors):
+            z = self.GROUND + self.STOREY * (floor - 1) + 0.6
+            high = 1.6 if floor == self.floors - 1 else 1.9
+            for x in xs:
+                self.window(x, z, 1.05, high)
+        h = self.eaves()
+        if self.gable == "cornice":
+            self.solid([(-0.2, h + 0.55), (w + 0.2, h + 0.55), (w + 0.2, h + 0.95), (-0.2, h + 0.95)], 0.35)
+            self.bm.faces.ensure_lookup_table()
+            for f in self.bm.faces[-6:]:
+                f.material_index = 1
+            self.bm.verts.ensure_lookup_table()
+            for v in self.bm.verts[-8:]:
+                v.co.y -= 0.35
+        else:
+            g = self.gable_height
+            self.window(w / 2, h + 0.25 * g, 0.9, min(1.5, 0.45 * g), rows=2)
+        bmesh.ops.recalc_face_normals(self.bm, faces=self.bm.faces)
+        mesh = bpy.data.meshes.new(name)
+        self.bm.to_mesh(mesh)
+        self.bm.free()
+        for m in self.slots:
+            mesh.materials.append(m)
+        o = bpy.data.objects.new(name, mesh)
+        bpy.context.scene.collection.objects.link(o)
+        return o
+
+
+def house_materials():
+    walls = [
+        brick("Brick red", (0.11, 0.035, 0.022)),
+        brick("Brick brown", (0.07, 0.035, 0.025)),
+        brick("Brick dark", (0.035, 0.028, 0.024)),
+        brick("Brick orange", (0.16, 0.06, 0.03)),
+        material("Stucco", (0.28, 0.26, 0.22), roughness=0.9),
+        material("Painted grey", (0.12, 0.12, 0.11), roughness=0.8),
+    ]
+    return {
+        "walls": walls,
+        "trim": material("Trim", (0.7, 0.68, 0.62), roughness=0.6),
+        "dark glass": material("Dark glass", (0.005, 0.005, 0.006), roughness=0.04),
+        "door": material("Door", (0.01, 0.035, 0.022), roughness=0.3),
+        "lit": [
+            glowing("Lamplight", (1.0, 0.62, 0.3), 1.2),
+            glowing("Warm room", (1.0, 0.5, 0.22), 0.8),
+            glowing("Bright kitchen", (1.0, 0.8, 0.6), 1.6),
+            glowing("Television", (0.5, 0.65, 1.0), 0.5),
+        ],
+    }
+
+
+def row(rnd, materials, start, angle, length, name):
+    """Houses side by side from `start`, along the direction `angle`
+    turns +x to, their fronts facing that direction turned a right angle
+    clockwise."""
+    along = Vector((math.cos(angle), math.sin(angle), 0))
+    s = 0.0
+    i = 0
+    while s < length:
+        house = House(rnd, materials)
+        o = house.build(f"{name} {i + 1}")
+        o.location = start + along * s
+        o.rotation_euler = (0, 0, angle)
+        s += house.width
+        i += 1
+
+
+def houses(level):
+    rnd = random.Random(SEED)
+    materials = house_materials()
+    front = CANAL + STREET
+    z = level + QUAY_HEIGHT
+    length = CANAL_TO - CANAL_FROM
+    row(rnd, materials, Vector((front, CANAL_TO, z)), math.radians(-90), length, "East")
+    row(rnd, materials, Vector((-front, CANAL_FROM, z)), math.radians(90), length, "West")
+    row(rnd, materials, Vector((-front, CANAL_TO + STREET, z)), 0.0, 2 * front, "North")
+    row(rnd, materials, Vector((front, CANAL_FROM - STREET, z)), math.radians(180), 2 * front, "South")
+
+
+def lamps(level):
+    """Lanterns on dark green posts along both quay edges."""
+    post = material("Lamp post", (0.01, 0.03, 0.02), roughness=0.4, metallic=0.6)
+    glass = glowing("Lantern", (1.0, 0.72, 0.42), 25.0)
+    z = level + QUAY_HEIGHT
+    y = CANAL_FROM + 6
+    while y < CANAL_TO:
+        if abs(y - BRIDGE_AT) > 8:
+            for side in (-1, 1):
+                x = side * (CANAL + 0.8)
+                bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=0.06, depth=3.8, location=(x, y, z + 1.9))
+                bpy.context.object.data.materials.append(post)
+                bpy.ops.mesh.primitive_cylinder_add(vertices=6, radius=0.16, depth=0.4, location=(x, y, z + 4.0))
+                bpy.context.object.data.materials.append(glass)
+                light = bpy.data.lights.new("Street lamp", 'POINT')
+                light.energy = 120
+                light.color = (1.0, 0.72, 0.42)
+                light.shadow_soft_size = 0.15
+                o = bpy.data.objects.new("Street lamp", light)
+                o.location = (x, y, z + 3.7)
+                bpy.context.scene.collection.objects.link(o)
+        y += LAMP_SPACING
+
+
+def bridge(level):
+    """A brick arch bridge across the canal, its arch and parapet outlined
+    in small bulbs on both faces, as Amsterdam's are."""
+    span, rise, spring = 7.0, 3.3, level - 0.3
+    deck = level + 4.4
+    reach = CANAL + 6
+    arch = [(span * math.cos(t), spring + rise * math.sin(t))
+            for t in (math.pi * i / 24 for i in range(25))]
+    outline = [(-reach, level - 2.7), (-span, level - 2.7)] + list(reversed(arch)) + [
+        (span, level - 2.7), (reach, level - 2.7), (reach, level + QUAY_HEIGHT),
+        (CANAL - 2, deck), (-(CANAL - 2), deck), (-reach, level + QUAY_HEIGHT)]
+    thick = 9.0
+    bm = bmesh.new()
+    front = [bm.verts.new((x, -thick / 2, z)) for x, z in outline]
+    back = [bm.verts.new((x, thick / 2, z)) for x, z in outline]
+    bm.faces.new(front)
+    bm.faces.new(list(reversed(back)))
+    for i in range(len(outline)):
+        j = (i + 1) % len(outline)
+        bm.faces.new((front[j], front[i], back[i], back[j]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    mesh = bpy.data.meshes.new("Bridge")
+    bm.to_mesh(mesh)
+    bm.free()
+    mesh.materials.append(brick("Bridge brick", (0.09, 0.03, 0.02)))
+    o = bpy.data.objects.new("Bridge", mesh)
+    o.location = (0, BRIDGE_AT, 0)
+    bpy.context.scene.collection.objects.link(o)
+
+    def along(points, spacing):
+        out = []
+        for (x0, z0), (x1, z1) in zip(points, points[1:]):
+            n = max(1, round(math.hypot(x1 - x0, z1 - z0) / spacing))
+            out += [(x0 + (x1 - x0) * k / n, z0 + (z1 - z0) * k / n) for k in range(n)]
+        return out + [points[-1]]
+
+    lit = [(x, z + 0.12) for x, z in along(arch, 0.35)]
+    parapet = [(-reach + 1, level + QUAY_HEIGHT + 0.1), (-(CANAL - 2), deck + 0.1),
+               (CANAL - 2, deck + 0.1), (reach - 1, level + QUAY_HEIGHT + 0.1)]
+    lit += along(parapet, 0.35)
+    bulbs = bmesh.new()
+    for y in (BRIDGE_AT - thick / 2 - 0.05, BRIDGE_AT + thick / 2 + 0.05):
+        for x, z in lit:
+            made = bmesh.ops.create_icosphere(bulbs, subdivisions=1, radius=0.035)
+            bmesh.ops.translate(bulbs, verts=made["verts"], vec=(x, y, z))
+    mesh = bpy.data.meshes.new("Bridge bulbs")
+    bulbs.to_mesh(mesh)
+    bulbs.free()
+    mesh.materials.append(glowing("Bulb", (1.0, 0.78, 0.5), 40.0))
+    o = bpy.data.objects.new("Bridge bulbs", mesh)
+    bpy.context.scene.collection.objects.link(o)
 
 
 UPLIGHTS = (
@@ -191,6 +546,25 @@ UPLIGHTS = (
     ((0.15, 0.2, 1.0), "Blue", 1.0),
     ((1.0, 0.55, 0.1), "Amber", 0.9),
 )
+
+
+def uplight(at, target, color, name, energy, lens_radius=0.06):
+    turn = (target - at).to_track_quat('-Z', 'Y').to_euler()
+    bpy.ops.mesh.primitive_circle_add(radius=lens_radius, vertices=16, fill_type='NGON', location=at)
+    lens = bpy.context.object
+    lens.name = f"Lens {name}"
+    lens.rotation_euler = turn
+    lens.data.materials.append(glowing(f"Lens {name}", color, 50.0))
+    spot = bpy.data.lights.new(f"Uplight {name}", 'SPOT')
+    spot.energy = energy
+    spot.color = color
+    spot.spot_size = math.radians(90)
+    spot.spot_blend = 0.85
+    spot.shadow_soft_size = 0.5
+    light = bpy.data.objects.new(f"Uplight {name}", spot)
+    light.location = at + (target - at).normalized() * 0.01
+    light.rotation_euler = turn
+    bpy.context.scene.collection.objects.link(light)
 
 
 def underwater_lights(level, under, top):
@@ -205,48 +579,58 @@ def underwater_lights(level, under, top):
         inward.z = 0
         at = foot + inward.normalized() * (FLOAT_RADIUS + 0.25)
         at.z = level - LIGHT_DEPTH
-        turn = (target - at).to_track_quat('-Z', 'Y').to_euler()
-        bpy.ops.mesh.primitive_circle_add(radius=0.06, vertices=16, fill_type='NGON', location=at)
-        lens = bpy.context.object
-        lens.name = f"Lens {name}"
-        lens.rotation_euler = turn
-        glow = bpy.data.materials.new(f"Lens {name}")
-        glow.use_nodes = True
-        nodes = glow.node_tree.nodes
-        nodes.remove(nodes["Principled BSDF"])
-        emission = nodes.new("ShaderNodeEmission")
-        emission.inputs["Color"].default_value = (*color, 1)
-        emission.inputs["Strength"].default_value = 50.0
-        glow.node_tree.links.new(emission.outputs["Emission"], nodes["Material Output"].inputs["Surface"])
-        lens.data.materials.append(glow)
-        spot = bpy.data.lights.new(f"Uplight {name}", 'SPOT')
-        spot.energy = UPLIGHT * intensity
-        spot.color = color
-        spot.spot_size = math.radians(90)
-        spot.spot_blend = 0.85
-        spot.shadow_soft_size = 0.5
-        light = bpy.data.objects.new(f"Uplight {name}", spot)
-        light.location = at + (target - at).normalized() * 0.01
-        light.rotation_euler = turn
-        bpy.context.scene.collection.objects.link(light)
+        uplight(at, target, color, name, UPLIGHT * intensity)
 
 
-def night(scene):
-    """Open Claw's night: the moonless sky faint behind and in the water,
-    and a soft moonlight from above."""
-    world = bpy.data.worlds.new("Night")
+def swarm(collection, objects, centre, level, top, reach):
+    """Small striders floating in a loose cluster, each an instance of the
+    one built, turned its own way, bobbing in its own time, with one
+    coloured light under its middle."""
+    for o in objects:
+        collection.objects.link(o)
+        bpy.context.scene.collection.objects.unlink(o)
+    collection.instance_offset = (centre.x, centre.y, level)
+    bpy.context.view_layer.layer_collection.children[collection.name].exclude = True
+    scale = SWARM_HEIGHT / (top - level)
+    spacing = 1.7 * reach * scale
+    for i, (u, v, turn) in enumerate(SWARM):
+        x, y = centre.x + u * spacing, centre.y + v * spacing
+        one = bpy.data.objects.new(f"Strider {i + 1}", None)
+        one.instance_type = 'COLLECTION'
+        one.instance_collection = collection
+        one.location = (x, y, level)
+        one.scale = (scale, scale, scale)
+        bpy.context.scene.collection.objects.link(one)
+        bob(one, level, phase=i * 1.7)
+        one.driver_add("rotation_euler", 2).driver.expression = f"{math.radians(turn):.4f}"
+        color, name = SWARM_COLOURS[i % len(SWARM_COLOURS)]
+        uplight(Vector((x, y, level - LIGHT_DEPTH)), Vector((x, y, level + SWARM_HEIGHT * 0.6)),
+                color, f"{name} {i + 1}", SWARM_LIGHT, lens_radius=0.04)
+    return spacing
+
+
+def city_night(scene):
+    """A city's night sky: dark blue overhead, glowing orange-brown low
+    down from the streetlights, and a faint moon."""
+    world = bpy.data.worlds.new("City night")
     world.use_nodes = True
     nodes, links = world.node_tree.nodes, world.node_tree.links
     background = nodes["Background"]
-    background.inputs["Strength"].default_value = 0.1
-    sky = os.path.join(PROJECT, "scripts", "moonless_golf_4k.exr")
-    if os.path.exists(sky):
-        texture = nodes.new("ShaderNodeTexEnvironment")
-        texture.image = bpy.data.images.load(sky)
-        links.new(texture.outputs["Color"], background.inputs["Color"])
+    background.inputs["Strength"].default_value = 1.0
+    coordinates = nodes.new("ShaderNodeTexCoord")
+    up = nodes.new("ShaderNodeSeparateXYZ")
+    ramp = nodes.new("ShaderNodeValToRGB")
+    stops = ramp.color_ramp.elements
+    stops[0].position = 0.0
+    stops[0].color = (0.05, 0.03, 0.02, 1)
+    stops[1].position = 0.35
+    stops[1].color = (0.004, 0.006, 0.014, 1)
+    links.new(coordinates.outputs["Generated"], up.inputs["Vector"])
+    links.new(up.outputs["Z"], ramp.inputs["Fac"])
+    links.new(ramp.outputs["Color"], background.inputs["Color"])
     scene.world = world
     moon = bpy.data.lights.new("Moonlight", 'SUN')
-    moon.energy = 2.0
+    moon.energy = 0.3
     moon.color = (0.7, 0.75, 1.0)
     moon.angle = math.radians(10)
     light = bpy.data.objects.new("Moonlight", moon)
@@ -255,25 +639,24 @@ def night(scene):
     scene.collection.objects.link(light)
 
 
-def camera(scene, centre, height, frames):
+def orbit_camera(scene, centre, height, frames):
     look = bpy.data.objects.new("Look", None)
     look.location = (centre.x, centre.y, centre.z + height * 0.3)
     scene.collection.objects.link(look)
     pivot = bpy.data.objects.new("Orbit", None)
     pivot.location = (centre.x, centre.y, centre.z)
     scene.collection.objects.link(pivot)
-    data = bpy.data.cameras.new("Camera")
+    data = bpy.data.cameras.new("Orbit camera")
     data.lens = 32
     data.dof.use_dof = True
     data.dof.focus_object = look
     data.dof.aperture_fstop = 5.6
-    cam = bpy.data.objects.new("Camera", data)
+    cam = bpy.data.objects.new("Orbit camera", data)
     scene.collection.objects.link(cam)
     cam.parent = pivot
     cam.location = (0, -CAMERA_DISTANCE, CAMERA_HEIGHT)
     track = cam.constraints.new('TRACK_TO')
     track.target = look
-    scene.camera = cam
     pivot.rotation_euler = (0, 0, math.radians(-25))
     pivot.keyframe_insert("rotation_euler", index=2, frame=1)
     pivot.rotation_euler = (0, 0, math.radians(-25 + 360))
@@ -281,7 +664,25 @@ def camera(scene, centre, height, frames):
     for curve in pivot.animation_data.action.fcurves:
         for key in curve.keyframe_points:
             key.interpolation = 'LINEAR'
-    return look
+    return cam
+
+
+def cover_camera(scene, centre, height, distance, eye, aside, drop):
+    """From a boat on the canal, `eye` above the water and `aside` of
+    `distance` to the left, looking along it past the piece to the bridge,
+    tilted down by the slope `drop`."""
+    data = bpy.data.cameras.new("Cover camera")
+    data.lens = 28
+    data.dof.use_dof = True
+    data.dof.focus_distance = distance
+    data.dof.aperture_fstop = 8
+    cam = bpy.data.objects.new("Cover camera", data)
+    scene.collection.objects.link(cam)
+    cam.location = (centre.x - aside * distance, centre.y - distance, centre.z + eye)
+    look = Vector((centre.x + 0.4 * aside * distance, centre.y + 2 * distance,
+                   centre.z + eye + height * 0.4 - 3 * distance * drop))
+    cam.rotation_euler = (look - cam.location).to_track_quat('-Z', 'Y').to_euler()
+    return cam
 
 
 def render_settings(scene, preview):
@@ -301,12 +702,12 @@ def render_settings(scene, preview):
     scene.cycles.max_bounces = 12
     scene.cycles.transmission_bounces = 12
     scene.cycles.caustics_refractive = True
-    scene.render.film_transparent = not preview
+    scene.cycles.light_sampling_threshold = 0.01
     scene.render.resolution_x = 1920
     scene.render.resolution_y = 1080
     scene.render.resolution_percentage = 40 if preview else 100
     scene.render.image_settings.file_format = 'PNG'
-    scene.render.image_settings.color_mode = 'RGBA'
+    scene.render.image_settings.color_mode = 'RGB'
     scene.view_settings.view_transform = 'AgX'
     scene.view_settings.look = 'AgX - Medium High Contrast'
 
@@ -314,31 +715,47 @@ def render_settings(scene, preview):
 def main():
     said = arguments()
     preview = "--preview" in said
+    many = "--swarm" in said
     scene = empty_scene()
     frames = scene.frame_end
-    members = import_kay_ten()
-    strider = stand_up(members)
+    collection, members = import_kay_ten()
+    strider, upright = stand_up(members)
     dyneema(members)
     under = feet(members)
     top = max(o.matrix_world.translation.z for o in members if o.name.startswith("Joint_"))
-    floats(strider, under)
+    made = floats(strider, under)
     level = sum(f.z for f in under) / len(under) - FLOAT_HEIGHT / 2
-    bob(strider)
-    water(level, frames)
-    underwater_lights(level, under, top)
     centre = sum(under, start=under[0] * 0) / len(under)
     centre.z = level
-    camera(scene, centre, top - level, frames)
-    night(scene)
+    reach = max((Vector((f.x, f.y, 0)) - Vector((centre.x, centre.y, 0))).length for f in under) + FLOAT_RADIUS
+    water(level, frames)
+    quays(level)
+    houses(level)
+    lamps(level)
+    bridge(level)
+    if many:
+        spacing = swarm(collection, [strider, upright] + made, centre, level, top, reach)
+        height, distance, eye, aside, drop = SWARM_HEIGHT, 5.0 * spacing, 4.0, 0.1, 0.09
+    else:
+        bob(strider)
+        underwater_lights(level, under, top)
+        height, distance, eye, aside, drop = top - level, 12.5, 1.6, 0.3, 0.0
+    orbit = orbit_camera(scene, centre, height, frames)
+    cover = cover_camera(scene, centre, height, distance, eye, aside, drop)
+    city_night(scene)
     render_settings(scene, preview)
     os.makedirs(FOLDER, exist_ok=True)
-    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(FOLDER, "WaterStrider.blend"))
+    name = "WaterStriders" if many else "WaterStrider"
+    scene.camera = cover
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(FOLDER, f"{name}.blend"))
     if "--still" in said:
         scene.frame_set(1)
-        scene.render.filepath = os.path.join(FOLDER, "still-preview.png" if preview else "still.png")
+        still = "swarm" if many else "still"
+        scene.render.filepath = os.path.join(FOLDER, f"{still}-preview.png" if preview else f"{still}.png")
         bpy.ops.render.render(write_still=True)
     if "--movie" in said:
-        scene.render.filepath = os.path.join(FOLDER, "frames", "")
+        scene.camera = orbit
+        scene.render.filepath = os.path.join(FOLDER, "swarm-frames" if many else "frames", "")
         bpy.ops.render.render(animation=True)
 
 
