@@ -51,7 +51,7 @@ QUAY_HEIGHT = 1.0
 STREET = 10.0
 CANAL_FROM, CANAL_TO = -60.0, 120.0
 BRIDGE_AT = 55.0
-LAMP_SPACING = 18.0
+LAMP_SPACING = 12.0
 SEED = 2026
 
 SWARM_HEIGHT = 1.5
@@ -540,6 +540,164 @@ def bridge(level):
     bpy.context.scene.collection.objects.link(o)
 
 
+def people_materials():
+    coat = [material(f"Coat {i + 1}", c, roughness=0.8) for i, c in enumerate((
+        (0.01, 0.012, 0.025), (0.02, 0.02, 0.02), (0.005, 0.005, 0.005), (0.05, 0.03, 0.018),
+        (0.15, 0.02, 0.02), (0.18, 0.15, 0.1), (0.02, 0.05, 0.03), (0.1, 0.1, 0.11)))]
+    trousers = [material(f"Trousers {i + 1}", c, roughness=0.85) for i, c in enumerate((
+        (0.015, 0.02, 0.04), (0.01, 0.01, 0.01), (0.04, 0.035, 0.03)))]
+    skin = [material(f"Skin {i + 1}", c, roughness=0.6) for i, c in enumerate((
+        (0.6, 0.4, 0.3), (0.35, 0.2, 0.13), (0.13, 0.07, 0.04), (0.5, 0.33, 0.22)))]
+    return {"coat": coat, "trousers": trousers, "skin": skin}
+
+
+def person(name, rnd, materials, sitting=False):
+    """A figure in a winter coat, simple as a silhouette, standing on its
+    origin facing -y, or sitting on it."""
+    h = rnd.uniform(1.6, 1.9)
+    coat_length = rnd.choice((0.45, 0.45, 0.33))
+    bm = bmesh.new()
+
+    def part(made, slot):
+        for v in made["verts"]:
+            for f in v.link_faces:
+                f.material_index = slot
+        return made["verts"]
+
+    def cone(r1, r2, z0, z1, x=0.0, slot=0, flat=1.0):
+        made = bmesh.ops.create_cone(bm, cap_ends=True, segments=12, radius1=r1, radius2=r2, depth=z1 - z0)
+        bmesh.ops.scale(bm, vec=(1, flat, 1), verts=made["verts"])
+        bmesh.ops.translate(bm, vec=(x, 0, (z0 + z1) / 2), verts=made["verts"])
+        part(made, slot)
+
+    if not sitting:
+        for side in (-1, 1):
+            cone(0.055, 0.075, 0.0, 0.47 * h, x=side * 0.09, slot=1)
+    cone(0.2 if coat_length < 0.4 else 0.17, 0.2, coat_length * h, 0.78 * h, flat=0.7)
+    cone(0.05, 0.05, 0.77 * h, 0.87 * h, slot=2)
+    for side in (-1, 1):
+        cone(0.05, 0.055, 0.44 * h, 0.77 * h, x=side * 0.24, flat=0.9)
+    head = bmesh.ops.create_uvsphere(bm, u_segments=12, v_segments=8, radius=0.105)
+    bmesh.ops.scale(bm, vec=(0.85, 0.95, 1.1), verts=head["verts"])
+    bmesh.ops.translate(bm, vec=(0, 0, 0.94 * h), verts=head["verts"])
+    part(head, 2)
+    if sitting:
+        bmesh.ops.translate(bm, vec=(0, 0, -0.45 * h), verts=bm.verts)
+    mesh = bpy.data.meshes.new(name)
+    bm.to_mesh(mesh)
+    bm.free()
+    for f in mesh.polygons:
+        f.use_smooth = True
+    for key in ("coat", "trousers", "skin"):
+        mesh.materials.append(rnd.choice(materials[key]))
+    o = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(o)
+    return o
+
+
+def onlookers(level, rnd, materials):
+    """People in small groups along both quays, behind the posts, most
+    turned to the water."""
+    z = level + QUAY_HEIGHT
+    n = 0
+    for side, (y0, y1) in ((-1, (-12.0, 16.0)), (1, (-8.0, 20.0))):
+        y = y0
+        while y < y1:
+            for _ in range(rnd.choice((1, 1, 2, 2, 3))):
+                n += 1
+                o = person(f"Onlooker {n}", rnd, materials)
+                o.location = (side * rnd.uniform(12.7, 13.6), y + rnd.uniform(-0.4, 0.4), z)
+                o.rotation_euler = (0, 0, math.radians(-90 * side + rnd.uniform(-45, 45)))
+            y += rnd.uniform(1.8, 4.5)
+
+
+def solid(name, low, high, mat, bevel=0.0):
+    o = box(name, low, high, mat)
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    if bevel:
+        b = o.modifiers.new("Rounded", 'BEVEL')
+        b.width = bevel
+        b.segments = 4
+    return o
+
+
+def tour_boat(level, x, y):
+    """A glass-roofed canal tour boat, 20 m long, its cabin lit."""
+    hull = material("Tour boat hull", (0.01, 0.015, 0.04), roughness=0.25, **{"Coat Weight": 0.5})
+    solid("Tour boat hull", (x - 2.1, y - 10, level - 0.5), (x + 2.1, y + 10, level + 0.6), hull, 0.6)
+    solid("Tour boat stripe", (x - 2.13, y - 9.4, level + 0.42), (x + 2.13, y + 9.4, level + 0.52),
+          material("Boat white", (0.7, 0.7, 0.68), roughness=0.4))
+    box("Tour boat cabin", (x - 1.85, y - 8.5, level + 0.6), (x + 1.85, y + 8.5, level + 1.85),
+        material("Cabin frame", (0.02, 0.02, 0.022), roughness=0.4))
+    box("Tour boat roof", (x - 1.95, y - 8.6, level + 1.85), (x + 1.95, y + 8.6, level + 1.95),
+        material("Roof glass", (0.01, 0.012, 0.015), roughness=0.05))
+    bm = bmesh.new()
+    z0, z1 = level + 0.85, level + 1.72
+    for side in (-1, 1):
+        px = x + side * 1.87
+        q = y - 8.3
+        while q + 1.1 < y + 8.4:
+            bm.faces.new([bm.verts.new(v) for v in ((px, q, z0), (px, q + 1.1, z0), (px, q + 1.1, z1), (px, q, z1))])
+            q += 1.25
+    for end in (-1, 1):
+        py = y + end * 8.52
+        for q in (-1.6, -0.5, 0.6):
+            bm.faces.new([bm.verts.new(v) for v in ((x + q, py, z0), (x + q + 1.0, py, z0), (x + q + 1.0, py, z1), (x + q, py, z1))])
+    mesh = bpy.data.meshes.new("Tour boat windows")
+    bm.to_mesh(mesh)
+    bm.free()
+    mesh.materials.append(glowing("Cabin light", (1.0, 0.72, 0.45), 0.4))
+    o = bpy.data.objects.new("Tour boat windows", mesh)
+    bpy.context.scene.collection.objects.link(o)
+
+
+def sloep(level, x, y, rnd, materials):
+    """A small open boat moored at the quay, people sitting in it."""
+    m = material("Sloep", (0.01, 0.04, 0.025), roughness=0.3, **{"Coat Weight": 0.5})
+    nodes, links = m.node_tree.nodes, m.node_tree.links
+    deck = nodes.new("ShaderNodeBsdfPrincipled")
+    deck.inputs["Base Color"].default_value = (0.12, 0.06, 0.03, 1)
+    deck.inputs["Roughness"].default_value = 0.5
+    geometry = nodes.new("ShaderNodeNewGeometry")
+    up = nodes.new("ShaderNodeSeparateXYZ")
+    top = nodes.new("ShaderNodeMath")
+    top.operation = 'GREATER_THAN'
+    top.inputs[1].default_value = 0.7
+    mix = nodes.new("ShaderNodeMixShader")
+    links.new(geometry.outputs["Normal"], up.inputs["Vector"])
+    links.new(up.outputs["Z"], top.inputs[0])
+    links.new(top.outputs["Value"], mix.inputs["Fac"])
+    links.new(nodes["Principled BSDF"].outputs["BSDF"], mix.inputs[1])
+    links.new(deck.outputs["BSDF"], mix.inputs[2])
+    links.new(mix.outputs["Shader"], nodes["Material Output"].inputs["Surface"])
+    solid("Sloep", (x - 1.1, y - 3.3, level - 0.35), (x + 1.1, y + 3.3, level + 0.4), m, 0.35)
+    for i, (dx, dy) in enumerate(((-0.45, -1.6), (0.45, -1.4), (-0.45, 0.6), (0.45, 0.9), (0.0, 2.2))):
+        o = person(f"Boater {i + 1}", rnd, materials, sitting=True)
+        o.location = (x + dx, y + dy, level + 0.4)
+        o.rotation_euler = (0, 0, math.radians(rnd.uniform(0, 360)))
+    bpy.ops.mesh.primitive_uv_sphere_add(radius=0.06, location=(x, y - 0.4, level + 0.75))
+    bpy.context.object.data.materials.append(glowing("Boat lamp", (1.0, 0.7, 0.4), 30.0))
+    lamp = bpy.data.lights.new("Boat lamp", 'POINT')
+    lamp.energy = 60
+    lamp.color = (1.0, 0.7, 0.4)
+    lamp.shadow_soft_size = 0.1
+    o = bpy.data.objects.new("Boat lamp", lamp)
+    o.location = (x, y - 0.4, level + 0.9)
+    bpy.context.scene.collection.objects.link(o)
+
+
+def visitors(level, close):
+    """Onlookers on the quays, a tour boat further along, and a small boat
+    with people in it beside the striders, on their left as the camera
+    sees them."""
+    rnd = random.Random(SEED + 1)
+    materials = people_materials()
+    onlookers(level, rnd, materials)
+    tour_boat(level, -8.0, 30.0)
+    x, y = (1.0, 10.0) if close else (-6.5, 2.0)
+    sloep(level, x, y, rnd, materials)
+
+
 UPLIGHTS = (
     ((1.0, 0.15, 0.1), "Red", 1.0),
     ((0.1, 1.0, 0.15), "Green", 0.85),
@@ -779,6 +937,7 @@ def main():
     houses(level)
     lamps(level)
     bollards(level)
+    visitors(level, close)
     bridge(level)
     if many:
         spacing, cluster = swarm(collection, [strider, upright] + made, centre, level, top, reach, close)
