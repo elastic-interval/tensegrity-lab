@@ -11,7 +11,7 @@
     <script>
         // Without what the gallery needs, or if it fails to start, the
         // visitor goes to the home page instead.
-        var HOME = '/home/';
+        var HOME = '/';
         function goHome() { location.replace(HOME); }
         var canRun = typeof WebAssembly === 'object' &&
             (!!navigator.gpu || !!document.createElement('canvas').getContext('webgl2'));

@@ -66,7 +66,7 @@ const TOUCH_PINCH: f32 = 0.004;
 const SCROLLED_PINCH: f32 = 0.01;
 /// The site's home page, about the artist and the work, for the Homepage button.
 #[cfg(target_arch = "wasm32")]
-const ABOUT: &str = "/home/";
+const ABOUT: &str = "/";
 const PHYSICS_BUDGET: Duration = Duration::from_millis(25);
 
 pub struct Application {

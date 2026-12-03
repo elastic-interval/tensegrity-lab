@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 #
-# Deploy the gallery to fluxe.art as its front page: build with trunk for
-# /gallery/ and mirror the output into ../fluxe_art/gallery, so the old
-# hashed .js/.wasm files disappear, and copy its index.html to the site's
-# root, where its <base href="/gallery/"> finds them. Then commit and push
-# fluxe_art, which GitHub Pages publishes.
+# Deploy the gallery to fluxe.art/gallery/, linked from the home page: build
+# with trunk for /gallery/ and mirror the output into ../fluxe_art/gallery, so
+# the old hashed .js/.wasm files disappear. Then commit and push fluxe_art,
+# which GitHub Pages publishes.
 #
 # Does nothing if the gallery is already deployed from the current commit, or if
 # a fresh build is identical to what is deployed; then it reports whether that
@@ -24,7 +23,7 @@ report_status() {
     -q '.[0] | "\(.status) \(.conclusion) \(.url)"' || true)"
   echo "GitHub Pages run for fluxe_art ${commit:0:7}: ${run:-not found}"
   wasm="$(basename "$LAB"/*.wasm)"
-  url="https://$(cat "$FLUXE_ART/CNAME")/"
+  url="https://$(cat "$FLUXE_ART/CNAME")/gallery/"
   if curl -fsL -H 'Cache-Control: no-cache' "$url" | grep -q "$wasm"; then
     echo "Live: $url serves $wasm."
   else
@@ -79,9 +78,8 @@ fi
 
 echo "==> Replacing $LAB"
 rsync -a --delete "$DIST"/ "$LAB"/
-cp "$DIST/index.html" "$FLUXE_ART/index.html"
-git -C "$FLUXE_ART" add -A gallery index.html
-git -C "$FLUXE_ART" status --short -- gallery index.html
+git -C "$FLUXE_ART" add -A gallery
+git -C "$FLUXE_ART" status --short -- gallery
 
 git -C "$FLUXE_ART" commit -q -m "Gallery: tensegrity-lab $SHA ($SUBJECT)"
 git -C "$FLUXE_ART" push -q origin main
