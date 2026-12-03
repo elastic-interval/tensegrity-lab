@@ -12,6 +12,7 @@ Then, from the project folder, build the scene and render:
 
     Blender -b --python scripts/water_strider.py -- --still     # water-strider/still.png
     Blender -b --python scripts/water_strider.py -- --swarm --still   # water-strider/swarm.png
+    Blender -b --python scripts/water_strider.py -- --close --still   # water-strider/swarm-close.png
     Blender -b --python scripts/water_strider.py -- --movie     # water-strider/frames/0001.png …
     Blender -b --python scripts/water_strider.py -- --preview --still   # small and quick
 
@@ -478,7 +479,7 @@ def lamps(level):
                 bpy.ops.mesh.primitive_cylinder_add(vertices=6, radius=0.16, depth=0.4, location=(x, y, z + 4.0))
                 bpy.context.object.data.materials.append(glass)
                 light = bpy.data.lights.new("Street lamp", 'POINT')
-                light.energy = 120
+                light.energy = 400
                 light.color = (1.0, 0.72, 0.42)
                 light.shadow_soft_size = 0.15
                 o = bpy.data.objects.new("Street lamp", light)
@@ -582,10 +583,11 @@ def underwater_lights(level, under, top):
         uplight(at, target, color, name, UPLIGHT * intensity)
 
 
-def swarm(collection, objects, centre, level, top, reach):
+def swarm(collection, objects, centre, level, top, reach, close):
     """Small striders floating in a loose cluster, each an instance of the
     one built, turned its own way, bobbing in its own time, with one
-    coloured light under its middle."""
+    coloured light under its middle. Close up, the cluster floats near the
+    east quay, so the quay and its bollards stand beside it for scale."""
     for o in objects:
         collection.objects.link(o)
         bpy.context.scene.collection.objects.unlink(o)
@@ -593,6 +595,8 @@ def swarm(collection, objects, centre, level, top, reach):
     bpy.context.view_layer.layer_collection.children[collection.name].exclude = True
     scale = SWARM_HEIGHT / (top - level)
     spacing = 1.7 * reach * scale
+    if close:
+        centre = centre + Vector((CANAL - 1.7 * spacing - reach * scale - 0.8 - centre.x, 0, 0))
     for i, (u, v, turn) in enumerate(SWARM):
         x, y = centre.x + u * spacing, centre.y + v * spacing
         one = bpy.data.objects.new(f"Strider {i + 1}", None)
@@ -606,7 +610,49 @@ def swarm(collection, objects, centre, level, top, reach):
         color, name = SWARM_COLOURS[i % len(SWARM_COLOURS)]
         uplight(Vector((x, y, level - LIGHT_DEPTH)), Vector((x, y, level + SWARM_HEIGHT * 0.6)),
                 color, f"{name} {i + 1}", SWARM_LIGHT, lens_radius=0.04)
-    return spacing
+    return spacing, centre
+
+
+def bollards(level):
+    """Amsterdammertjes: dark red-brown posts about 0.9 m tall, a pace
+    apart along both quay edges."""
+    bm = bmesh.new()
+    z = level + QUAY_HEIGHT
+    y = CANAL_FROM
+    while y < CANAL_TO:
+        if abs(y - BRIDGE_AT) > 6:
+            for side in (-1, 1):
+                x = side * (CANAL + 0.35)
+                made = bmesh.ops.create_cone(bm, cap_ends=True, segments=16, radius1=0.065,
+                                             radius2=0.055, depth=0.82)
+                bmesh.ops.translate(bm, verts=made["verts"], vec=(x, y, z + 0.41))
+                made = bmesh.ops.create_uvsphere(bm, u_segments=16, v_segments=8, radius=0.07)
+                bmesh.ops.translate(bm, verts=made["verts"], vec=(x, y, z + 0.84))
+        y += 1.6
+    mesh = bpy.data.meshes.new("Amsterdammertjes")
+    bm.to_mesh(mesh)
+    bm.free()
+    for f in mesh.polygons:
+        f.use_smooth = True
+    mesh.materials.append(material("Amsterdammertje", (0.12, 0.02, 0.012), roughness=0.45))
+    o = bpy.data.objects.new("Amsterdammertjes", mesh)
+    bpy.context.scene.collection.objects.link(o)
+
+
+def close_camera(scene, centre, level, spacing):
+    """Low over the water, a pace from the nearest striders, looking
+    across them at the quay."""
+    data = bpy.data.cameras.new("Close camera")
+    data.lens = 22
+    data.dof.use_dof = True
+    data.dof.aperture_fstop = 4
+    cam = bpy.data.objects.new("Close camera", data)
+    scene.collection.objects.link(cam)
+    cam.location = (centre.x - 0.9 * spacing, centre.y - 2.2 * spacing, level + 0.45)
+    look = Vector((centre.x + 0.9 * spacing, centre.y + 1.5 * spacing, level + 1.3))
+    data.dof.focus_distance = (Vector((centre.x - 1.0 * spacing, centre.y - 0.6 * spacing, level + 0.7)) - cam.location).length
+    cam.rotation_euler = (look - cam.location).to_track_quat('-Z', 'Y').to_euler()
+    return cam
 
 
 def city_night(scene):
@@ -715,7 +761,8 @@ def render_settings(scene, preview):
 def main():
     said = arguments()
     preview = "--preview" in said
-    many = "--swarm" in said
+    close = "--close" in said
+    many = "--swarm" in said or close
     scene = empty_scene()
     frames = scene.frame_end
     collection, members = import_kay_ten()
@@ -732,9 +779,10 @@ def main():
     quays(level)
     houses(level)
     lamps(level)
+    bollards(level)
     bridge(level)
     if many:
-        spacing = swarm(collection, [strider, upright] + made, centre, level, top, reach)
+        spacing, cluster = swarm(collection, [strider, upright] + made, centre, level, top, reach, close)
         height, distance, eye, aside, drop = SWARM_HEIGHT, 5.0 * spacing, 4.0, 0.1, 0.09
     else:
         bob(strider)
@@ -746,11 +794,11 @@ def main():
     render_settings(scene, preview)
     os.makedirs(FOLDER, exist_ok=True)
     name = "WaterStriders" if many else "WaterStrider"
-    scene.camera = cover
+    scene.camera = close_camera(scene, cluster, level, spacing) if close else cover
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(FOLDER, f"{name}.blend"))
     if "--still" in said:
         scene.frame_set(1)
-        still = "swarm" if many else "still"
+        still = "swarm-close" if close else "swarm" if many else "still"
         scene.render.filepath = os.path.join(FOLDER, f"{still}-preview.png" if preview else f"{still}.png")
         bpy.ops.render.render(write_still=True)
     if "--movie" in said:
