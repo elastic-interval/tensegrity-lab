@@ -1,0 +1,406 @@
+"""
+Open Claw at night on a paved square, lit only by one downward-facing LED
+that orbits slowly on a short arm hung from its uppermost strut, so the
+sculpture's shadow and its penumbra, the soft half-shadow between light
+and dark, sweep and turn across the ground around it. For the Amsterdam
+Light Festival proposal, "Penumbra".
+
+Export Open Claw first (writes open-claw/OpenClaw.json):
+
+    cargo test --release --lib export_open_claw_for_blender -- --ignored --nocapture
+
+Then, from the project folder, build the scene and render:
+
+    Blender -b --python scripts/open_claw.py -- --still            # open-claw/still.png
+    Blender -b --python scripts/open_claw.py -- --high --still     # open-claw/still-high.png
+    Blender -b --python scripts/open_claw.py -- --far --still      # open-claw/still-far.png
+    Blender -b --python scripts/open_claw.py -- --movie            # open-claw/OpenClaw-penumbra.mp4
+    Blender -b --python scripts/open_claw.py -- --preview --still --movie   # small and quick
+
+The movie is one orbit of the light, looping, seen by a visitor standing
+among the others a few metres from the piece, eyes 1.65 m up (--far: from
+further back at eye height, the whole piece in view; --high: from higher
+up, the whole shadow seen); its frames go to
+open-claw/frames/ and ffmpeg makes the mp4 of them. --preview renders
+small, with few samples, and only every PREVIEW_STEP-th frame. Either way
+it saves open-claw/OpenClaw.blend to open and adjust.
+"""
+
+import bpy
+import bmesh
+import math
+import os
+import random
+import subprocess
+import sys
+from mathutils import Vector
+
+PROJECT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+SCRIPTS = os.path.join(PROJECT, "scripts")
+FOLDER = os.path.join(PROJECT, "open-claw")
+JSON = os.path.join(FOLDER, "OpenClaw.json")
+PAVING = os.path.join(SCRIPTS, "0002-concrete-paving-outdoor-hexagonal-texture-seamless.jpg")
+NIGHT_SKY = os.path.join(SCRIPTS, "moonless_golf_4k.exr")
+
+FPS = 24
+ORBIT_SECONDS = 15
+PREVIEW_STEP = 6
+
+# The LED hangs on a drop rod below the top of the uppermost strut, at one
+# end of an arm turning about it; its battery weighs down the other end.
+DROP = 0.35
+ARM = 0.9
+BATTERY_ARM = 0.45
+LED_RADIUS = 0.12
+LED_POWER = 4000
+LED_CONE = 150
+LED_COLOUR = (1.0, 0.93, 0.85)
+
+GROUND = 120.0
+PAVING_TILE = 2.5
+SKY = 0.015
+EYE = 1.65
+EYE_DISTANCE = 13.0
+VISITOR_DISTANCE = 7.5
+HIGH_DISTANCE = 15.0
+HIGH_HEIGHT = 12.0
+SEED = 2026
+
+
+def arguments():
+    return sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+
+
+def empty_scene():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.render.fps = FPS
+    scene.frame_start = 1
+    scene.frame_end = FPS * ORBIT_SECONDS
+    return scene
+
+
+def import_open_claw():
+    sys.path.insert(0, SCRIPTS)
+    import tensegrity_fast_import
+    tensegrity_fast_import.register()
+    bpy.ops.tensegrity.fast_import_json(filepath=JSON, construction_mode=False)
+    collection = bpy.data.collections["Tensegrity_OpenClaw"]
+    return [o for o in collection.all_objects]
+
+
+def material(name, color, metallic=0.0, roughness=0.5, **inputs):
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    p = m.node_tree.nodes["Principled BSDF"]
+    p.inputs["Base Color"].default_value = (*color, 1.0)
+    p.inputs["Metallic"].default_value = metallic
+    p.inputs["Roughness"].default_value = roughness
+    for key, value in inputs.items():
+        p.inputs[key].default_value = value
+    return m
+
+
+def glowing(name, color, strength):
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nodes = m.node_tree.nodes
+    nodes.remove(nodes["Principled BSDF"])
+    emission = nodes.new("ShaderNodeEmission")
+    emission.inputs["Color"].default_value = (*color, 1)
+    emission.inputs["Strength"].default_value = strength
+    m.node_tree.links.new(emission.outputs["Emission"], nodes["Material Output"].inputs["Surface"])
+    return m
+
+
+def stand_up(members):
+    """The export is Y-up: turned Z-up under `upright`."""
+    upright = bpy.data.objects.new("Upright", None)
+    bpy.context.scene.collection.objects.link(upright)
+    upright.rotation_euler = (math.radians(90), 0, 0)
+    for o in members:
+        if o.parent is None:
+            o.parent = upright
+    bpy.context.view_layer.update()
+
+
+def steel_cables(members):
+    steel = material("Steel cable", (0.55, 0.56, 0.58), metallic=1.0, roughness=0.35)
+    for o in members:
+        if o.name.startswith("Pull_"):
+            o.material_slots[0].link = 'OBJECT'
+            o.material_slots[0].material = steel
+
+
+def joint_at(name):
+    return bpy.data.objects[name].matrix_world.translation.copy()
+
+
+def uppermost_strut(members):
+    """The ends of the strut reaching highest, its top end first."""
+    best = None
+    for o in members:
+        if o.name.startswith("Push_") and o.parent and not o.parent.name.startswith("Push_"):
+            _, alpha, omega = o.name.split(".")[0].split("_")
+            ends = sorted((joint_at(f"Joint_{alpha}"), joint_at(f"Joint_{omega}")), key=lambda v: -v.z)
+            if best is None or ends[0].z > best[0].z:
+                best = ends
+    return best
+
+
+def tube(name, a, b, radius, mat, vertices=16):
+    axis = b - a
+    bpy.ops.mesh.primitive_cylinder_add(vertices=vertices, radius=radius, depth=axis.length,
+                                        location=(a + b) / 2)
+    o = bpy.context.object
+    o.name = name
+    o.rotation_euler = axis.to_track_quat('Z', 'Y').to_euler()
+    o.data.materials.append(mat)
+    return o
+
+
+def lantern(scene, top, frames):
+    """A clamp on the top of the uppermost strut, a drop rod, and below it
+    an arm turning once round the clip: the LED at one end facing down,
+    its battery at the other."""
+    dark = material("Lantern housing", (0.02, 0.02, 0.022), metallic=0.6, roughness=0.4)
+    pivot_at = top - Vector((0, 0, DROP))
+    tube("Drop rod", top, pivot_at, 0.012, dark)
+    bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.04, depth=0.06, location=pivot_at)
+    hub = bpy.context.object
+    hub.name = "Pivot"
+    hub.data.materials.append(dark)
+
+    pivot = bpy.data.objects.new("Orbit", None)
+    pivot.location = pivot_at
+    scene.collection.objects.link(pivot)
+    parts = [tube("Arm", Vector((-BATTERY_ARM, 0, 0)), Vector((ARM, 0, 0)), 0.012, dark)]
+
+    bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=LED_RADIUS + 0.02, depth=0.08,
+                                        location=(ARM, 0, -0.04))
+    housing = bpy.context.object
+    housing.name = "LED housing"
+    housing.data.materials.append(dark)
+    parts.append(housing)
+    bpy.ops.mesh.primitive_circle_add(vertices=32, radius=LED_RADIUS, fill_type='NGON',
+                                      location=(ARM, 0, -0.081))
+    lens = bpy.context.object
+    lens.name = "LED lens"
+    lens.rotation_euler = (math.pi, 0, 0)
+    lens.data.materials.append(glowing("LED lens", LED_COLOUR, 60.0))
+    parts.append(lens)
+
+    bpy.ops.mesh.primitive_cube_add(size=1, location=(-BATTERY_ARM, 0, -0.09))
+    battery = bpy.context.object
+    battery.name = "Battery"
+    battery.scale = (0.22, 0.16, 0.14)
+    battery.data.materials.append(dark)
+    parts.append(battery)
+
+    spot = bpy.data.lights.new("LED", 'SPOT')
+    spot.energy = LED_POWER
+    spot.color = LED_COLOUR
+    spot.spot_size = math.radians(LED_CONE)
+    spot.spot_blend = 0.4
+    spot.shadow_soft_size = LED_RADIUS
+    led = bpy.data.objects.new("LED", spot)
+    led.location = (ARM, 0, -0.085)
+    scene.collection.objects.link(led)
+    parts.append(led)
+
+    for o in parts:
+        o.parent = pivot
+        if o.type == 'MESH':
+            o.visible_shadow = False
+    pivot.rotation_euler = (0, 0, 0)
+    pivot.keyframe_insert("rotation_euler", index=2, frame=1)
+    pivot.rotation_euler = (0, 0, math.radians(360))
+    pivot.keyframe_insert("rotation_euler", index=2, frame=frames + 1)
+    for curve in pivot.animation_data.action.fcurves:
+        for key in curve.keyframe_points:
+            key.interpolation = 'LINEAR'
+
+
+def pavement():
+    """Concrete paving, wide enough that the shadow sweeps nowhere past it."""
+    bpy.ops.mesh.primitive_plane_add(size=GROUND, location=(0, 0, 0))
+    ground = bpy.context.object
+    ground.name = "Pavement"
+    m = material("Paving", (0.3, 0.3, 0.3), roughness=0.8)
+    nodes, links = m.node_tree.nodes, m.node_tree.links
+    p = nodes["Principled BSDF"]
+    coordinates = nodes.new("ShaderNodeTexCoord")
+    mapping = nodes.new("ShaderNodeMapping")
+    mapping.inputs["Scale"].default_value = (1 / PAVING_TILE, 1 / PAVING_TILE, 1)
+    image = nodes.new("ShaderNodeTexImage")
+    image.image = bpy.data.images.load(PAVING)
+    darker = nodes.new("ShaderNodeHueSaturation")
+    darker.inputs["Value"].default_value = 0.6
+    bump = nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.25
+    links.new(coordinates.outputs["Object"], mapping.inputs["Vector"])
+    links.new(mapping.outputs["Vector"], image.inputs["Vector"])
+    links.new(image.outputs["Color"], darker.inputs["Color"])
+    links.new(darker.outputs["Color"], p.inputs["Base Color"])
+    links.new(image.outputs["Color"], bump.inputs["Height"])
+    links.new(bump.outputs["Normal"], p.inputs["Normal"])
+    ground.data.materials.append(m)
+
+
+def night(scene):
+    """A moonless sky, so faint that the LED is all the light there is."""
+    world = bpy.data.worlds.new("Night")
+    world.use_nodes = True
+    nodes, links = world.node_tree.nodes, world.node_tree.links
+    background = nodes["Background"]
+    background.inputs["Strength"].default_value = SKY
+    sky = nodes.new("ShaderNodeTexEnvironment")
+    sky.image = bpy.data.images.load(NIGHT_SKY)
+    links.new(sky.outputs["Color"], background.inputs["Color"])
+    scene.world = world
+
+
+def person(name, rnd, materials):
+    """A figure in a coat, simple as a silhouette, standing on its origin
+    facing -y."""
+    h = rnd.uniform(1.6, 1.9)
+    coat_length = rnd.choice((0.45, 0.45, 0.33))
+    bm = bmesh.new()
+
+    def cone(r1, r2, z0, z1, x=0.0, slot=0, flat=1.0):
+        made = bmesh.ops.create_cone(bm, cap_ends=True, segments=12, radius1=r1, radius2=r2, depth=z1 - z0)
+        bmesh.ops.scale(bm, vec=(1, flat, 1), verts=made["verts"])
+        bmesh.ops.translate(bm, vec=(x, 0, (z0 + z1) / 2), verts=made["verts"])
+        for v in made["verts"]:
+            for f in v.link_faces:
+                f.material_index = slot
+
+    for side in (-1, 1):
+        cone(0.055, 0.075, 0.0, 0.47 * h, x=side * 0.09, slot=1)
+    cone(0.2 if coat_length < 0.4 else 0.17, 0.2, coat_length * h, 0.78 * h, flat=0.7)
+    cone(0.05, 0.05, 0.77 * h, 0.87 * h, slot=2)
+    for side in (-1, 1):
+        cone(0.05, 0.055, 0.44 * h, 0.77 * h, x=side * 0.24, flat=0.9)
+    head = bmesh.ops.create_uvsphere(bm, u_segments=12, v_segments=8, radius=0.105)
+    bmesh.ops.scale(bm, vec=(0.85, 0.95, 1.1), verts=head["verts"])
+    bmesh.ops.translate(bm, vec=(0, 0, 0.94 * h), verts=head["verts"])
+    for v in head["verts"]:
+        for f in v.link_faces:
+            f.material_index = 2
+    mesh = bpy.data.meshes.new(name)
+    bm.to_mesh(mesh)
+    bm.free()
+    for f in mesh.polygons:
+        f.use_smooth = True
+    for key in ("coat", "trousers", "skin"):
+        mesh.materials.append(rnd.choice(materials[key]))
+    o = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(o)
+    return o
+
+
+def visitors(centre):
+    """A few people in the half-shadow round the piece, looking up at it."""
+    rnd = random.Random(SEED)
+    materials = {
+        "coat": [material(f"Coat {i + 1}", c, roughness=0.8) for i, c in enumerate((
+            (0.02, 0.02, 0.025), (0.15, 0.02, 0.02), (0.18, 0.15, 0.1), (0.02, 0.05, 0.03)))],
+        "trousers": [material(f"Trousers {i + 1}", c, roughness=0.85) for i, c in enumerate((
+            (0.015, 0.02, 0.04), (0.01, 0.01, 0.01)))],
+        "skin": [material(f"Skin {i + 1}", c, roughness=0.6) for i, c in enumerate((
+            (0.6, 0.4, 0.3), (0.35, 0.2, 0.13), (0.13, 0.07, 0.04)))],
+    }
+    for i, (distance, bearing) in enumerate(((5.5, 200), (6.2, 235), (4.8, 320), (7.5, 120))):
+        o = person(f"Visitor {i + 1}", rnd, materials)
+        a = math.radians(bearing)
+        o.location = (centre.x + distance * math.cos(a), centre.y + distance * math.sin(a), 0)
+        facing = math.atan2(centre.y - o.location.y, centre.x - o.location.x)
+        o.rotation_euler = (0, 0, facing + math.radians(90 + rnd.uniform(-25, 25)))
+
+
+def camera(scene, name, at, look, lens):
+    data = bpy.data.cameras.new(name)
+    data.lens = lens
+    cam = bpy.data.objects.new(name, data)
+    scene.collection.objects.link(cam)
+    cam.location = at
+    cam.rotation_euler = (look - at).to_track_quat('-Z', 'Y').to_euler()
+    return cam
+
+
+def render_settings(scene, preview):
+    scene.render.engine = 'CYCLES'
+    try:
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+        prefs.compute_device_type = 'METAL'
+        prefs.get_devices()
+        for device in prefs.devices:
+            device.use = True
+        scene.cycles.device = 'GPU'
+    except Exception as e:
+        print("Rendering on the CPU:", e)
+    scene.cycles.samples = 24 if preview else 192
+    scene.cycles.use_denoising = True
+    scene.cycles.max_bounces = 6
+    scene.render.resolution_x = 1920
+    scene.render.resolution_y = 1080
+    scene.render.resolution_percentage = 40 if preview else 100
+    scene.render.image_settings.file_format = 'PNG'
+    scene.render.image_settings.color_mode = 'RGB'
+    scene.view_settings.view_transform = 'AgX'
+    scene.view_settings.look = 'AgX - Medium High Contrast'
+
+
+def movie(scene, preview, view):
+    name = "OpenClaw-penumbra" + ("" if view == "visitor" else f"-{view}") + ("-preview" if preview else "")
+    frames = os.path.join(FOLDER, "frames" if name == "OpenClaw-penumbra" else name + "-frames")
+    if preview:
+        scene.frame_step = PREVIEW_STEP
+    scene.render.filepath = os.path.join(frames, "")
+    bpy.ops.render.render(animation=True)
+    rate = FPS / scene.frame_step
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", f"{rate:g}",
+                    "-pattern_type", "glob", "-i", os.path.join(frames, "*.png"),
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-r", "24",
+                    os.path.join(FOLDER, name + ".mp4")], check=True)
+
+
+def main():
+    said = arguments()
+    preview = "--preview" in said
+    view = "high" if "--high" in said else "far" if "--far" in said else "visitor"
+    scene = empty_scene()
+    members = import_open_claw()
+    stand_up(members)
+    steel_cables(members)
+    top, _ = uppermost_strut(members)
+    joints = [o.matrix_world.translation for o in members if o.name.startswith("Joint_")]
+    feet = sorted(joints, key=lambda v: v.z)[:3]
+    centre = sum(feet, start=Vector()) / 3
+    centre.z = 0
+    height = max(v.z for v in joints)
+    lantern(scene, top, scene.frame_end)
+    pavement()
+    visitors(centre)
+    night(scene)
+    visitor = camera(scene, "Visitor camera", centre + Vector((-0.3 * VISITOR_DISTANCE, -VISITOR_DISTANCE, EYE)),
+                     centre + Vector((0, 0, 0.4 * height)), 16)
+    eye = camera(scene, "Eye camera", centre + Vector((-0.25 * EYE_DISTANCE, -EYE_DISTANCE, EYE)),
+                 centre + Vector((0, 0, 0.42 * height)), 22)
+    overview = camera(scene, "High camera", centre + Vector((-0.3 * HIGH_DISTANCE, -HIGH_DISTANCE, HIGH_HEIGHT)),
+                      centre + Vector((0, 0, 1.5)), 22)
+    scene.camera = {"high": overview, "far": eye}.get(view, visitor)
+    render_settings(scene, preview)
+    os.makedirs(FOLDER, exist_ok=True)
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(FOLDER, "OpenClaw.blend"))
+    print(f"Open Claw {height:.2f} m tall, LED orbiting {ARM} m round {top.x:.2f}, {top.y:.2f}, {top.z - DROP:.2f}")
+    if "--still" in said:
+        scene.frame_set(1)
+        still = "still" if view == "visitor" else f"still-{view}"
+        scene.render.filepath = os.path.join(FOLDER, f"{still}-preview.png" if preview else f"{still}.png")
+        bpy.ops.render.render(write_still=True)
+    if "--movie" in said:
+        movie(scene, preview, view)
+
+
+main()
