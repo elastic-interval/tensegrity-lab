@@ -70,6 +70,12 @@ CHORD_RADIUS = 0.024
 BRACE_RADIUS = 0.009
 TRUSS_BAY = 0.5
 BALLAST = (1.2, 1.2, 0.3)
+TOP_PLATE = 0.5
+
+# Each strut as made (src/connector/strut.rs): a 40×3 mm outer tube 1471 mm
+# long in the middle, a 33 mm inner tube telescoping out of each end.
+OUTER_TUBE = (0.020, 1.471)
+INNER_TUBE = 0.0165
 PAVING_TILE = 2.5
 SKY = 0.015
 EYE = 1.65
@@ -161,6 +167,23 @@ def uppermost_strut(members):
             if best is None or ends[0].z > best[0].z:
                 best = ends
     return best
+
+
+def telescoping_struts(members):
+    """In place of the importer's generic strut, each as it is made, from
+    joint to joint."""
+    aluminium = material("Strut aluminium", (0.85, 0.85, 0.87), metallic=1.0, roughness=0.25)
+    radius, length = OUTER_TUBE
+    for o in members:
+        if o.name.startswith("Push_") and not o.parent.name.startswith("Push_"):
+            _, alpha, omega = o.name.split(".")[0].split("_")
+            a, b = joint_at(f"Joint_{alpha}"), joint_at(f"Joint_{omega}")
+            middle, along = (a + b) / 2, (b - a).normalized()
+            tube(f"Inner {o.name}", a, b, INNER_TUBE, aluminium)
+            tube(f"Outer {o.name}", middle - along * length / 2, middle + along * length / 2, radius, aluminium)
+            for part in [o] + list(o.children):
+                part.hide_render = True
+                part.hide_viewport = True
 
 
 def tube(name, a, b, radius, mat, vertices=16):
@@ -269,10 +292,10 @@ def towers(feet, centre):
             for z in (levels[0], levels[-1]):
                 tube(f"Tower {n + 1} rail", a + Vector((0, 0, z)), b + Vector((0, 0, z)),
                      BRACE_RADIUS, aluminium, vertices=8)
-        bpy.ops.mesh.primitive_cylinder_add(vertices=3, radius=reach * 1.6, depth=0.01,
-                                            location=(foot.x, foot.y, TOWER - 0.005))
+        bpy.ops.mesh.primitive_cube_add(size=1, location=(foot.x, foot.y, TOWER - 0.005))
         plate = bpy.context.object
         plate.name = f"Tower {n + 1} plate"
+        plate.scale = (TOP_PLATE, TOP_PLATE, 0.01)
         plate.rotation_euler = (0, 0, inward)
         plate.data.materials.append(aluminium)
 
@@ -455,6 +478,7 @@ def main():
     members = import_open_claw()
     lift(members)
     steel_cables(members)
+    telescoping_struts(members)
     top, _ = uppermost_strut(members)
     joints = [o.matrix_world.translation for o in members if o.name.startswith("Joint_")]
     feet = sorted(joints, key=lambda v: v.z)[:3]
