@@ -56,18 +56,27 @@ DROP = 0.35
 ARM = 0.9
 BATTERY_ARM = 0.45
 LED_RADIUS = 0.12
-LED_POWER = 4000
+LED_POWER = 7500
 LED_CONE = 150
 LED_COLOUR = (1.0, 0.93, 0.85)
 
 GROUND = 120.0
+
+# Each foot stands on a triangular Eurotruss tower on a concrete ballast
+# block, its top TOWER above the ground (OpenClaw/diagram.jpeg).
+TOWER = 2.6
+TRUSS_SIDE = 0.29
+CHORD_RADIUS = 0.024
+BRACE_RADIUS = 0.009
+TRUSS_BAY = 0.5
+BALLAST = (1.2, 1.2, 0.3)
 PAVING_TILE = 2.5
 SKY = 0.015
 EYE = 1.65
 EYE_DISTANCE = 13.0
 VISITOR_DISTANCE = 7.5
-HIGH_DISTANCE = 15.0
-HIGH_HEIGHT = 12.0
+HIGH_DISTANCE = 18.0
+HIGH_HEIGHT = 13.0
 SEED = 2026
 
 
@@ -117,14 +126,16 @@ def glowing(name, color, strength):
     return m
 
 
-def stand_up(members):
-    """The export is Y-up: turned Z-up under `upright`."""
-    upright = bpy.data.objects.new("Upright", None)
-    bpy.context.scene.collection.objects.link(upright)
-    upright.rotation_euler = (math.radians(90), 0, 0)
+def lift(members):
+    """Raise the piece, already turned Z-up by the importer's root empty,
+    onto its towers."""
+    roots = set()
     for o in members:
-        if o.parent is None:
-            o.parent = upright
+        while o.parent:
+            o = o.parent
+        roots.add(o)
+    for root in roots:
+        root.location.z += TOWER
     bpy.context.view_layer.update()
 
 
@@ -223,6 +234,47 @@ def lantern(scene, top, frames):
     for curve in pivot.animation_data.action.fcurves:
         for key in curve.keyframe_points:
             key.interpolation = 'LINEAR'
+
+
+def towers(feet, centre):
+    """Under each foot a ballast block, a straight three-chord truss braced
+    in a zigzag on each face, and a plate on top, one corner toward the
+    middle."""
+    aluminium = material("Truss aluminium", (0.8, 0.8, 0.82), metallic=1.0, roughness=0.3)
+    concrete = material("Ballast concrete", (0.32, 0.32, 0.31), roughness=0.9)
+    for n, foot in enumerate(feet):
+        w, d, h = BALLAST
+        bpy.ops.mesh.primitive_cube_add(size=1, location=(foot.x, foot.y, h / 2))
+        block = bpy.context.object
+        block.name = f"Ballast {n + 1}"
+        block.scale = (w, d, h)
+        block.data.materials.append(concrete)
+        inward = math.atan2(centre.y - foot.y, centre.x - foot.x)
+        block.rotation_euler = (0, 0, inward)
+        reach = TRUSS_SIDE / math.sqrt(3)
+        corners = [Vector((foot.x + reach * math.cos(inward + k * 2 * math.pi / 3),
+                           foot.y + reach * math.sin(inward + k * 2 * math.pi / 3), 0)) for k in range(3)]
+        low, high = h, TOWER - 0.01
+        for k, c in enumerate(corners):
+            tube(f"Tower {n + 1} chord {k + 1}", c + Vector((0, 0, low)), c + Vector((0, 0, high)),
+                 CHORD_RADIUS, aluminium, vertices=12)
+        bays = max(1, round((high - low) / TRUSS_BAY))
+        levels = [low + (high - low) * i / bays for i in range(bays + 1)]
+        for k in range(3):
+            a, b = corners[k], corners[(k + 1) % 3]
+            for i in range(bays):
+                lo, hi = (a, b) if i % 2 == 0 else (b, a)
+                tube(f"Tower {n + 1} brace", lo + Vector((0, 0, levels[i])), hi + Vector((0, 0, levels[i + 1])),
+                     BRACE_RADIUS, aluminium, vertices=8)
+            for z in (levels[0], levels[-1]):
+                tube(f"Tower {n + 1} rail", a + Vector((0, 0, z)), b + Vector((0, 0, z)),
+                     BRACE_RADIUS, aluminium, vertices=8)
+        bpy.ops.mesh.primitive_cylinder_add(vertices=3, radius=reach * 1.6, depth=0.01,
+                                            location=(foot.x, foot.y, TOWER - 0.005))
+        plate = bpy.context.object
+        plate.name = f"Tower {n + 1} plate"
+        plate.rotation_euler = (0, 0, inward)
+        plate.data.materials.append(aluminium)
 
 
 def pavement():
@@ -401,7 +453,7 @@ def main():
     view = "high" if "--high" in said else "far" if "--far" in said else "visitor"
     scene = empty_scene()
     members = import_open_claw()
-    stand_up(members)
+    lift(members)
     steel_cables(members)
     top, _ = uppermost_strut(members)
     joints = [o.matrix_world.translation for o in members if o.name.startswith("Joint_")]
@@ -410,15 +462,16 @@ def main():
     centre.z = 0
     height = max(v.z for v in joints)
     lantern(scene, top, scene.frame_end)
+    towers(feet, centre)
     pavement()
     visitors(centre)
     night(scene)
     visitor = camera(scene, "Visitor camera", centre + Vector((-0.3 * VISITOR_DISTANCE, -VISITOR_DISTANCE, EYE)),
-                     centre + Vector((0, 0, 0.4 * height)), 16)
+                     centre + Vector((0, 0, 0.45 * height)), 16)
     eye = camera(scene, "Eye camera", centre + Vector((-0.25 * EYE_DISTANCE, -EYE_DISTANCE, EYE)),
                  centre + Vector((0, 0, 0.42 * height)), 22)
     overview = camera(scene, "High camera", centre + Vector((-0.3 * HIGH_DISTANCE, -HIGH_DISTANCE, HIGH_HEIGHT)),
-                      centre + Vector((0, 0, 1.5)), 22)
+                      centre + Vector((0, 0, 3.0)), 22)
     scene.camera = {"high": overview, "far": eye}.get(view, visitor)
     render_settings(scene, preview)
     os.makedirs(FOLDER, exist_ok=True)
