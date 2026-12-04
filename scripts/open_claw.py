@@ -1,6 +1,6 @@
 """
 Open Claw at night on a paved square, lit only by one downward-facing LED
-that orbits slowly on a short arm hung from its uppermost strut, so the
+that orbits slowly on a short arm turning just above its topmost point, so the
 sculpture's shadow and its penumbra, the soft half-shadow between light
 and dark, sweep and turn across the ground around it. For the Amsterdam
 Light Festival proposal, "Penumbra".
@@ -50,9 +50,10 @@ SLIDES = 4
 SLIDE_SECONDS = 3.0
 FADE_SECONDS = 1.5
 
-# The LED hangs on a drop rod below the top of the uppermost strut, at one
-# end of an arm turning about it; its battery weighs down the other end.
-DROP = 0.35
+# The arm turns on a pivot RISE above the topmost point, the top of the
+# uppermost strut (its mount still to be designed: here a short post): the
+# LED at one end, facing down, its battery weighing down the other.
+RISE = 0.25
 ARM = 0.9
 BATTERY_ARM = 0.45
 LED_RADIUS = 0.12
@@ -79,10 +80,12 @@ INNER_TUBE = 0.0165
 PAVING_TILE = 2.5
 SKY = 0.015
 EYE = 1.65
-EYE_DISTANCE = 13.0
-VISITOR_DISTANCE = 7.5
-HIGH_DISTANCE = 18.0
 HIGH_HEIGHT = 13.0
+# Each view stands back along its bearing just far enough that the whole
+# piece, ballast blocks to ABOVE_APEX over the topmost point, fills the
+# frame within MARGIN.
+ABOVE_APEX = 0.6
+MARGIN = 0.04
 SEED = 2026
 
 
@@ -198,12 +201,12 @@ def tube(name, a, b, radius, mat, vertices=16):
 
 
 def lantern(scene, top, frames):
-    """A clamp on the top of the uppermost strut, a drop rod, and below it
-    an arm turning once round the clip: the LED at one end facing down,
-    its battery at the other."""
+    """A post on the top of the uppermost strut, and on it an arm turning
+    once round the clip: the LED at one end facing down, its battery at
+    the other."""
     dark = material("Lantern housing", (0.02, 0.02, 0.022), metallic=0.6, roughness=0.4)
-    pivot_at = top - Vector((0, 0, DROP))
-    tube("Drop rod", top, pivot_at, 0.012, dark)
+    pivot_at = top + Vector((0, 0, RISE))
+    tube("Post", top, pivot_at, 0.012, dark)
     bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.04, depth=0.06, location=pivot_at)
     hub = bpy.context.object
     hub.name = "Pivot"
@@ -397,14 +400,40 @@ def visitors(centre):
         o.rotation_euler = (0, 0, facing + math.radians(90 + rnd.uniform(-25, 25)))
 
 
-def camera(scene, name, at, look, lens):
+def camera(scene, name, centre, bearing, height, lens, extent):
+    """Standing `height` up on the bearing (degrees, 0 is +x) from the
+    centre, looking at it, as close as shows every point of `extent`."""
+    from bpy_extras.object_utils import world_to_camera_view
     data = bpy.data.cameras.new(name)
     data.lens = lens
     cam = bpy.data.objects.new(name, data)
     scene.collection.objects.link(cam)
-    cam.location = at
-    cam.rotation_euler = (look - at).to_track_quat('-Z', 'Y').to_euler()
-    return cam
+    a = math.radians(bearing)
+    away = Vector((math.cos(a), math.sin(a), 0))
+    low = min(p.z for p in extent)
+    high = max(p.z for p in extent)
+
+    def view(distance, look_z):
+        cam.location = centre + away * distance + Vector((0, 0, height))
+        look = Vector((centre.x, centre.y, look_z))
+        cam.rotation_euler = (look - cam.location).to_track_quat('-Z', 'Y').to_euler()
+        bpy.context.view_layer.update()
+        return [world_to_camera_view(scene, cam, p) for p in extent]
+
+    distance = 3.0
+    while True:
+        below, above = low, high
+        for _ in range(30):
+            look_z = (below + above) / 2
+            seen = view(distance, look_z)
+            if min(v.y for v in seen) + max(v.y for v in seen) > 1:
+                below = look_z
+            else:
+                above = look_z
+        seen = view(distance, look_z)
+        if all(MARGIN < v.x < 1 - MARGIN and MARGIN < v.y < 1 - MARGIN and v.z > 0 for v in seen):
+            return cam
+        distance += 0.1
 
 
 def render_settings(scene, preview):
@@ -490,17 +519,18 @@ def main():
     pavement()
     visitors(centre)
     night(scene)
-    visitor = camera(scene, "Visitor camera", centre + Vector((-0.3 * VISITOR_DISTANCE, -VISITOR_DISTANCE, EYE)),
-                     centre + Vector((0, 0, 0.45 * height)), 16)
-    eye = camera(scene, "Eye camera", centre + Vector((-0.25 * EYE_DISTANCE, -EYE_DISTANCE, EYE)),
-                 centre + Vector((0, 0, 0.42 * height)), 22)
-    overview = camera(scene, "High camera", centre + Vector((-0.3 * HIGH_DISTANCE, -HIGH_DISTANCE, HIGH_HEIGHT)),
-                      centre + Vector((0, 0, 3.0)), 22)
+    scene.render.resolution_x, scene.render.resolution_y = 1920, 1080
+    extent = [o.matrix_world @ Vector(corner) for o in bpy.data.objects
+              if o.name.startswith("Ballast") for corner in o.bound_box]
+    extent.append(top + Vector((0, 0, ABOVE_APEX)))
+    visitor = camera(scene, "Visitor camera", centre, 253, EYE, 18, extent)
+    eye = camera(scene, "Eye camera", centre, 256, EYE, 35, extent)
+    overview = camera(scene, "High camera", centre, 253, HIGH_HEIGHT, 24, extent)
     scene.camera = {"high": overview, "far": eye}.get(view, visitor)
     render_settings(scene, preview)
     os.makedirs(FOLDER, exist_ok=True)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(FOLDER, "OpenClaw.blend"))
-    print(f"Open Claw {height:.2f} m tall, LED orbiting {ARM} m round {top.x:.2f}, {top.y:.2f}, {top.z - DROP:.2f}")
+    print(f"Open Claw {height:.2f} m tall, LED orbiting {ARM} m round {top.x:.2f}, {top.y:.2f}, {top.z + RISE:.2f}")
     if "--still" in said:
         scene.frame_set(1)
         still = "still" if view == "visitor" else f"still-{view}"
