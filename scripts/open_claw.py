@@ -15,6 +15,7 @@ Then, from the project folder, build the scene and render:
     Blender -b --python scripts/open_claw.py -- --high --still     # open-claw/still-high.png
     Blender -b --python scripts/open_claw.py -- --far --still      # open-claw/still-far.png
     Blender -b --python scripts/open_claw.py -- --movie            # open-claw/OpenClaw-penumbra.mp4
+    Blender -b --python scripts/open_claw.py -- --slides           # open-claw/OpenClaw-slides.mp4
     Blender -b --python scripts/open_claw.py -- --preview --still --movie   # small and quick
 
 The movie is one orbit of the light, looping, seen by a visitor standing
@@ -45,6 +46,9 @@ NIGHT_SKY = os.path.join(SCRIPTS, "moonless_golf_4k.exr")
 FPS = 24
 ORBIT_SECONDS = 15
 PREVIEW_STEP = 6
+SLIDES = 4
+SLIDE_SECONDS = 3.0
+FADE_SECONDS = 1.5
 
 # The LED hangs on a drop rod below the top of the uppermost strut, at one
 # end of an arm turning about it; its battery weighs down the other end.
@@ -365,6 +369,32 @@ def movie(scene, preview, view):
                     os.path.join(FOLDER, name + ".mp4")], check=True)
 
 
+def slides(scene, preview, view):
+    """SLIDES frames evenly round the orbit, each held and faded into the
+    next, back to the first: a short loop rendered in a few minutes."""
+    name = "OpenClaw-slides" + ("" if view == "visitor" else f"-{view}") + ("-preview" if preview else "")
+    folder = os.path.join(FOLDER, name)
+    os.makedirs(folder, exist_ok=True)
+    shown = []
+    for i in range(SLIDES):
+        scene.frame_set(1 + i * scene.frame_end // SLIDES)
+        scene.render.filepath = os.path.join(folder, f"{i + 1}.png")
+        bpy.ops.render.render(write_still=True)
+        shown.append(scene.render.filepath)
+    shown.append(shown[0])
+    inputs, chain, last = [], [], "0:v"
+    for path in shown:
+        inputs += ["-loop", "1", "-t", f"{SLIDE_SECONDS + FADE_SECONDS:g}", "-i", path]
+    for i in range(1, len(shown)):
+        out = f"f{i}"
+        chain.append(f"[{last}][{i}:v]xfade=transition=fade:duration={FADE_SECONDS:g}:offset={i * SLIDE_SECONDS:g}[{out}]")
+        last = out
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *inputs, "-filter_complex", ";".join(chain),
+                    "-map", f"[{last}]", "-t", f"{SLIDES * SLIDE_SECONDS:g}", "-r", "24",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
+                    os.path.join(FOLDER, name + ".mp4")], check=True)
+
+
 def main():
     said = arguments()
     preview = "--preview" in said
@@ -401,6 +431,8 @@ def main():
         bpy.ops.render.render(write_still=True)
     if "--movie" in said:
         movie(scene, preview, view)
+    if "--slides" in said:
+        slides(scene, preview, view)
 
 
 main()
