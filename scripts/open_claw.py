@@ -15,6 +15,7 @@ Then, from the project folder, build the scene and render:
     Blender -b --python scripts/open_claw.py -- --high --still     # open-claw/still-high.png
     Blender -b --python scripts/open_claw.py -- --far --still      # open-claw/still-far.png
     Blender -b --python scripts/open_claw.py -- --movie            # open-claw/OpenClaw-penumbra.mp4
+    Blender -b --python scripts/open_claw.py -- --half --movie     # open-claw/OpenClaw-penumbra-half.mp4
     Blender -b --python scripts/open_claw.py -- --slides           # open-claw/OpenClaw-slides.mp4
     Blender -b --python scripts/open_claw.py -- --preview --still --movie   # small and quick
     Blender -b --python scripts/open_claw.py -- --flyover          # renders/alf-2027/open-claw-flyover-preview.mp4
@@ -25,7 +26,8 @@ Then, from the project folder, build the scene and render:
 The movie is one orbit of the light, looping, seen by a visitor standing
 among the others a few metres from the piece, eyes 1.65 m up (--far: from
 further back at eye height, the whole piece in view; --high: from higher
-up, the whole shadow seen); its frames go to
+up, the whole shadow seen; --half: standing still half the piece's height
+up, framed to hold the shadow web all the way round); its frames go to
 open-claw/frames/ and ffmpeg makes the mp4 of them. --preview renders
 small, with few samples, and only every PREVIEW_STEP-th frame. Either way
 it saves open-claw/OpenClaw.blend to open and adjust.
@@ -593,7 +595,8 @@ def flyover(scene, centre, high, low, final):
 def main():
     said = arguments()
     preview = "--preview" in said
-    view = "high" if "--high" in said else "far" if "--far" in said else "visitor"
+    view = ("high" if "--high" in said else "far" if "--far" in said
+            else "half" if "--half" in said else "visitor")
     scene = empty_scene()
     members = import_open_claw()
     lift(members)
@@ -617,7 +620,11 @@ def main():
     visitor = camera(scene, "Visitor camera", centre, 253, EYE, 18, extent)
     eye = camera(scene, "Eye camera", centre, 256, EYE, 35, extent)
     overview = camera(scene, "High camera", centre, 253, HIGH_HEIGHT, 24, extent)
-    scene.camera = {"high": overview, "far": eye}.get(view, visitor)
+    if view == "half":
+        web = [p for f in range(1, scene.frame_end, scene.frame_end // 8) for p in shadow_web(scene, members, f)]
+        scene.camera = camera(scene, "Half camera", centre, 253, height / 2, 24, extent[:-1] + web + [centre + Vector((0, 0, height * 0.6))])
+    else:
+        scene.camera = {"high": overview, "far": eye}.get(view, visitor)
     render_settings(scene, preview)
     os.makedirs(FOLDER, exist_ok=True)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(FOLDER, "OpenClaw.blend"))
