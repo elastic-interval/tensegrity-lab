@@ -22,7 +22,7 @@ report_status() {
   run="$(cd "$FLUXE_ART" && gh run list --commit "$commit" --json status,conclusion,url \
     -q '.[0] | "\(.status) \(.conclusion) \(.url)"' || true)"
   echo "GitHub Pages run for fluxe_art ${commit:0:7}: ${run:-not found}"
-  wasm="$(basename "$LAB"/*.wasm)"
+  wasm="$(basename "$LAB"/tensegrity_lab-*_bg.wasm)"
   url="https://$(cat "$FLUXE_ART/CNAME")/gallery/"
   if curl -fsL -H 'Cache-Control: no-cache' "$url" | grep -q "$wasm"; then
     echo "Live: $url serves $wasm."
