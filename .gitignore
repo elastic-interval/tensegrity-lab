@@ -24,5 +24,8 @@ baked*
 # Open Claw for Blender and its renders (scripts/open_claw.py)
 /open-claw/
 
+# Renders for proposals (scripts/water_strider.py, scripts/open_claw.py)
+/renders/
+
 # Mamidakis: Twisted Infinity for Blender and its renders (scripts/mamidakis.py)
 /mamidakis/

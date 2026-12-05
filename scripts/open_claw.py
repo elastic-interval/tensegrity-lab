@@ -17,6 +17,8 @@ Then, from the project folder, build the scene and render:
     Blender -b --python scripts/open_claw.py -- --movie            # open-claw/OpenClaw-penumbra.mp4
     Blender -b --python scripts/open_claw.py -- --slides           # open-claw/OpenClaw-slides.mp4
     Blender -b --python scripts/open_claw.py -- --preview --still --movie   # small and quick
+    Blender -b --python scripts/open_claw.py -- --cover            # renders/alf-2027/open-claw-cover-*-preview.png
+    Blender -b --python scripts/open_claw.py -- --cover --final    # renders/alf-2027/open-claw-cover-*.png
 
 The movie is one orbit of the light, looping, seen by a visitor standing
 among the others a few metres from the piece, eyes 1.65 m up (--far: from
@@ -25,6 +27,10 @@ up, the whole shadow seen); its frames go to
 open-claw/frames/ and ffmpeg makes the mp4 of them. --preview renders
 small, with few samples, and only every PREVIEW_STEP-th frame. Either way
 it saves open-claw/OpenClaw.blend to open and adjust.
+
+--cover makes the ALF 2027 cover, landscape 1920×1080 and portrait
+1080×1350, from COVER_HEIGHT up, framed to take in the whole piece and the
+web of shadows the light casts on the ground; small and quick unless --final.
 """
 
 import bpy
@@ -39,6 +45,7 @@ from mathutils import Vector
 PROJECT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 SCRIPTS = os.path.join(PROJECT, "scripts")
 FOLDER = os.path.join(PROJECT, "open-claw")
+ALF = os.path.join(PROJECT, "renders", "alf-2027")
 JSON = os.path.join(FOLDER, "OpenClaw.json")
 PAVING = os.path.join(SCRIPTS, "0002-concrete-paving-outdoor-hexagonal-texture-seamless.jpg")
 NIGHT_SKY = os.path.join(SCRIPTS, "moonless_golf_4k.exr")
@@ -81,6 +88,10 @@ PAVING_TILE = 2.5
 SKY = 0.015
 EYE = 1.65
 HIGH_HEIGHT = 13.0
+COVER_HEIGHT = 7.0
+COVER_FRAME = 40
+WEB = 0.55
+COVERS = (("landscape", 1920, 1080), ("portrait", 1080, 1350))
 # Each view stands back along its bearing just far enough that the whole
 # piece, ballast blocks to ABOVE_APEX over the topmost point, fills the
 # frame within MARGIN.
@@ -459,6 +470,29 @@ def render_settings(scene, preview):
     scene.view_settings.look = 'AgX - Medium High Contrast'
 
 
+def shadow_web(scene, members, frame):
+    """Where the light at `frame` casts the lower joints onto the ground:
+    those up to WEB of its height, whose shadows lie in the web round the
+    piece rather than far out across the square."""
+    scene.frame_set(frame)
+    led = bpy.data.objects["LED"].matrix_world.translation
+    return [led + (j - led) * (led.z / (led.z - j.z)) for j in
+            (o.matrix_world.translation for o in members if o.name.startswith("Joint_"))
+            if j.z < WEB * led.z]
+
+
+def covers(scene, members, centre, extent, final):
+    """The cover, framed afresh for each shape of picture."""
+    os.makedirs(ALF, exist_ok=True)
+    seen = extent + shadow_web(scene, members, COVER_FRAME)
+    for shape, x, y in COVERS:
+        scene.render.resolution_x, scene.render.resolution_y = x, y
+        scene.camera = camera(scene, f"Cover camera {shape}", centre, 245, COVER_HEIGHT, 24, seen)
+        scene.frame_set(COVER_FRAME)
+        scene.render.filepath = os.path.join(ALF, f"open-claw-cover-{shape}" + ("" if final else "-preview") + ".png")
+        bpy.ops.render.render(write_still=True)
+
+
 def movie(scene, preview, view):
     name = "OpenClaw-penumbra" + ("" if view == "visitor" else f"-{view}") + ("-preview" if preview else "")
     frames = os.path.join(FOLDER, "frames" if name == "OpenClaw-penumbra" else name + "-frames")
@@ -540,6 +574,10 @@ def main():
         movie(scene, preview, view)
     if "--slides" in said:
         slides(scene, preview, view)
+    if "--cover" in said:
+        final = "--final" in said
+        render_settings(scene, not final)
+        covers(scene, members, centre, extent, final)
 
 
 main()

@@ -20,6 +20,15 @@ Either way it saves water-strider/WaterStrider.blend (WaterStriders.blend
 for the swarm) to open and adjust. Run in Blender's Scripting tab, it only
 builds the scene. The still is seen from a boat along the canal toward the
 bridge; the movie flies once around.
+
+For the Amsterdam Light Festival 2027 (renders/alf-2027/, see README.md):
+--shadow nemo|museum|scrim|all throws the strider's shadow from a light on
+a pontoon onto a facade across the canal, and with --movie sweeps the light
+for 10 s; --schematic (with --swarm, for the small one and the swarm's
+layout) draws it side and top on white with its dimensions and prints its
+census; --bridge floats the swarm into the bridge's arch (--bridge-span,
+--bridge-height); --detail looks closely at one small strider. These are
+quick previews unless --final.
 """
 
 import bpy
@@ -28,10 +37,11 @@ import math
 import os
 import random
 import sys
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 PROJECT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 FOLDER = os.path.join(PROJECT, "water-strider")
+ALF = os.path.join(PROJECT, "renders", "alf-2027")
 JSON = os.path.join(FOLDER, "WaterStrider.json")
 
 FPS = 30
@@ -51,6 +61,10 @@ QUAY_HEIGHT = 1.0
 STREET = 10.0
 CANAL_FROM, CANAL_TO = -60.0, 120.0
 BRIDGE_AT = 55.0
+# The bridge's arch: how wide it opens at the water and how high it clears it
+# at its crown (--bridge-span, --bridge-height).
+BRIDGE_SPAN = 14.0
+BRIDGE_HEIGHT = 3.0
 LAMP_SPACING = 12.0
 SEED = 2026
 
@@ -69,6 +83,28 @@ SWARM = (
     (0.0, 0.0, 10), (1.05, 0.35, 75), (-1.0, 0.5, 140), (-0.5, -0.95, 260),
     (0.65, -1.0, 320),
 )
+# With --bridge the swarm's middle floats this far short of the bridge's
+# middle, its front striders in under the arch; --detail looks at this one.
+SWARM_BEFORE_BRIDGE = 7.0
+DETAIL = 4
+
+# Shadow Strider (--shadow): a facade along the east quay from FACADE_FROM to
+# FACADE_TO, its front FACADE_AT, or a scrim SCRIM_HEIGHT high on the quay;
+# the light on a pontoon at SHADOW_LIGHT (x, y from the strider's middle,
+# height over the water), small, so the shadow is sharp; the camera on a boat
+# at SHADOW_EYE. Sweeping (--movie), the light rides SWEEP either way along
+# its pontoon in SWEEP_SECONDS.
+FACADE_AT = CANAL + STREET
+FACADE_FROM, FACADE_TO = -18.0, 24.0
+SCRIM_FROM, SCRIM_TO = -6.0, 17.0
+SCRIM_HEIGHT = 9.0
+SHADOW_LIGHT = (-6.5, -3.0, 0.6)
+SHADOW_POWER = 25000
+SHADOW_SOFTNESS = 0.03
+SHADOW_EYE = (-5.0, -17.0, 1.7)
+SWEEP = 3.0
+SWEEP_SECONDS = 10
+SWEEP_PREVIEW_STEP = 3
 
 
 def arguments():
@@ -87,7 +123,8 @@ def empty_scene():
 def import_water_strider():
     sys.path.insert(0, os.path.join(PROJECT, "scripts"))
     import tensegrity_fast_import
-    tensegrity_fast_import.register()
+    if not hasattr(bpy.types, "TENSEGRITY_OT_fast_import_json"):
+        tensegrity_fast_import.register()
     bpy.ops.tensegrity.fast_import_json(filepath=JSON, construction_mode=False)
     collection = bpy.data.collections["Tensegrity_WaterStrider"]
     members = [o for o in collection.all_objects]
@@ -487,11 +524,12 @@ def lamps(level):
         y += LAMP_SPACING
 
 
-def bridge(level):
+def bridge(level, opening=BRIDGE_SPAN, clearance=BRIDGE_HEIGHT):
     """A brick arch bridge across the canal, its arch and parapet outlined
-    in small bulbs on both faces, as Amsterdam's are."""
-    span, rise, spring = 7.0, 3.3, level - 0.3
-    deck = level + 4.4
+    in small bulbs on both faces, as Amsterdam's are: the arch `opening`
+    wide at the water, its crown `clearance` above it."""
+    span, rise, spring = opening / 2, clearance + 0.3, level - 0.3
+    deck = level + max(4.4, clearance + 1.4)
     reach = CANAL + 6
     arch = [(span * math.cos(t), spring + rise * math.sin(t))
             for t in (math.pi * i / 24 for i in range(25))]
@@ -740,7 +778,7 @@ def underwater_lights(level, under, top):
         uplight(at, target, color, name, UPLIGHT * intensity)
 
 
-def swarm(collection, objects, centre, level, top, reach, close):
+def swarm(collection, objects, centre, level, top, reach, close, along=None):
     """Small striders floating in a loose cluster, each an instance of the
     one built, turned its own way, bobbing in its own time, with one
     coloured light under its middle. Close up, the cluster floats near the
@@ -754,6 +792,8 @@ def swarm(collection, objects, centre, level, top, reach, close):
     spacing = 1.7 * reach * scale
     if close:
         centre = centre + Vector((CANAL - 1.7 * spacing - reach * scale - 0.8 - centre.x, 0, 0))
+    if along is not None:
+        centre = Vector((centre.x, along, centre.z))
     for i, (u, v, turn) in enumerate(SWARM):
         x, y = centre.x + u * spacing, centre.y + v * spacing
         one = bpy.data.objects.new(f"Strider {i + 1}", None)
@@ -888,6 +928,499 @@ def cover_camera(scene, centre, height, distance, eye, aside, drop):
     return cam
 
 
+def option(said, flag, default):
+    return said[said.index(flag) + 1] if flag in said else default
+
+
+def stone(name, colour, panel_width, panel_height, seam=(0.02, 0.02, 0.02), **inputs):
+    """Cladding in panels on a wall in its object's y–z plane."""
+    m = material(name, colour, **inputs)
+    nodes, links = m.node_tree.nodes, m.node_tree.links
+    p = nodes["Principled BSDF"]
+    coordinates = nodes.new("ShaderNodeTexCoord")
+    split = nodes.new("ShaderNodeSeparateXYZ")
+    plane = nodes.new("ShaderNodeCombineXYZ")
+    texture = nodes.new("ShaderNodeTexBrick")
+    texture.offset = 0.0
+    texture.inputs["Color1"].default_value = (*colour, 1)
+    texture.inputs["Color2"].default_value = (*(c * 0.85 for c in colour), 1)
+    texture.inputs["Mortar"].default_value = (*seam, 1)
+    texture.inputs["Scale"].default_value = 1.0
+    texture.inputs["Mortar Size"].default_value = 0.02
+    texture.inputs["Brick Width"].default_value = panel_width
+    texture.inputs["Row Height"].default_value = panel_height
+    links.new(coordinates.outputs["Object"], split.inputs["Vector"])
+    links.new(split.outputs["Y"], plane.inputs["X"])
+    links.new(split.outputs["Z"], plane.inputs["Y"])
+    links.new(plane.outputs["Vector"], texture.inputs["Vector"])
+    links.new(texture.outputs["Color"], p.inputs["Base Color"])
+    return m
+
+
+def mesh_object(name, bm, mat):
+    mesh = bpy.data.meshes.new(name)
+    bm.to_mesh(mesh)
+    bm.free()
+    mesh.materials.append(mat)
+    o = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(o)
+    return o
+
+
+def clear_east(level, y0, y1, houses_too=True):
+    """Take away what stands on the east quay between y0 and y1 that would
+    hide the facade or light it: the houses there, and the street lamps."""
+    for o in list(bpy.data.objects):
+        x, y = o.location.x, o.location.y
+        house = houses_too and o.name.startswith("East ") and y - 9 < y1 and y > y0
+        lamp = CANAL < x < CANAL + 1.5 and y0 - 6 < y < y1 + 6 and o.type in ('MESH', 'LIGHT') \
+            and (o.name.startswith("Cylinder") or o.name.startswith("Street lamp"))
+        if house or lamp:
+            bpy.data.objects.remove(o, do_unlink=True)
+
+
+def nemo(level):
+    """A dark copper-clad wall like NEMO's: curving out toward the canal in
+    plan and leaning out over the quay as it rises, as a ship's bow does."""
+    y0, y1 = FACADE_FROM, FACADE_TO
+    clear_east(level, y0, y1)
+    bm = bmesh.new()
+    z0, height = level + QUAY_HEIGHT, 22.0
+    rows, columns = 12, 48
+    grid = []
+    for i in range(rows + 1):
+        z = height * i / rows
+        line = []
+        for j in range(columns + 1):
+            y = y0 + (y1 - y0) * j / columns
+            bulge = 3.0 * math.cos(math.pi * (y - (y0 + y1) / 2) / (y1 - y0))
+            line.append(bm.verts.new((FACADE_AT + 2.5 - bulge - 0.18 * z, y, z0 + z)))
+        grid.append(line)
+    for i in range(rows):
+        for j in range(columns):
+            bm.faces.new((grid[i][j], grid[i][j + 1], grid[i + 1][j + 1], grid[i + 1][j]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    for f in bm.faces:
+        if f.normal.x > 0:
+            f.normal_flip()
+    o = mesh_object("NEMO wall", bm, stone(
+        "Copper cladding", (0.075, 0.05, 0.035), 1.2, 3.0, metallic=0.75, roughness=0.42))
+    solidify = o.modifiers.new("Thick", 'SOLIDIFY')
+    solidify.thickness = 0.3
+    for p in o.data.polygons:
+        p.use_smooth = True
+
+
+def museum(level):
+    """A flat, light sandstone front like Het Scheepvaartmuseum's: a plinth,
+    three storeys of tall windows, a cornice."""
+    y0, y1 = FACADE_FROM, FACADE_TO
+    clear_east(level, y0, y1)
+    z0, height = level + QUAY_HEIGHT, 17.0
+    x = FACADE_AT
+    sandstone = stone("Sandstone", (0.5, 0.44, 0.34), 0.9, 0.45, seam=(0.3, 0.27, 0.22), roughness=0.85)
+    box("Museum", (x, y0, z0), (x + 14, y1, z0 + height), sandstone)
+    box("Museum cornice", (x - 0.6, y0 - 0.6, z0 + height - 1.0), (x + 14, y1 + 0.6, z0 + height - 0.4), sandstone)
+    box("Museum plinth", (x - 0.3, y0, z0), (x + 14, y1, z0 + 1.2), sandstone)
+    bm = bmesh.new()
+    glass = material("Museum glass", (0.01, 0.012, 0.015), roughness=0.08)
+    bays = int((y1 - y0) / 3.2)
+    for storey, (z, h) in enumerate(((2.2, 2.6), (6.4, 3.0), (10.8, 3.0))):
+        for k in range(bays):
+            y = y0 + (y1 - y0) * (k + 0.5) / bays
+            v = [bm.verts.new((x - 0.02, y + dy, z0 + z + dz)) for dy, dz in ((-0.65, 0), (0.65, 0), (0.65, h), (-0.65, h))]
+            bm.faces.new(v)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    mesh_object("Museum windows", bm, glass)
+
+
+def scrim(level):
+    """A free-standing white projection screen on the east quay, in front
+    of the houses, stretched in a black truss frame."""
+    y0, y1 = SCRIM_FROM, SCRIM_TO
+    clear_east(level, y0, y1, houses_too=False)
+    x, z0 = CANAL + 3.0, level + QUAY_HEIGHT
+    bottom, top = 0.6, 0.6 + SCRIM_HEIGHT
+    cloth = material("Scrim", (0.8, 0.8, 0.78), roughness=0.95)
+    bm = bmesh.new()
+    bm.faces.new([bm.verts.new(v) for v in ((x, y0, z0 + bottom), (x, y0, z0 + top),
+                                            (x, y1, z0 + top), (x, y1, z0 + bottom))])
+    mesh_object("Scrim", bm, cloth)
+    truss = material("Black truss", (0.01, 0.01, 0.01), metallic=0.5, roughness=0.5)
+    for y in (y0 - 0.15, y1 + 0.15):
+        box("Scrim post", (x - 0.15, y - 0.15, z0), (x + 0.15, y + 0.15, z0 + top + 0.3), truss)
+        box("Scrim foot", (x - 1.5, y - 0.4, z0), (x + 1.5, y + 0.4, z0 + 0.2), truss)
+    for z in (bottom - 0.15, top + 0.15):
+        box("Scrim beam", (x - 0.15, y0 - 0.15, z0 + z - 0.15), (x + 0.15, y1 + 0.15, z0 + z + 0.15), truss)
+
+
+FACADES = {"nemo": nemo, "museum": museum, "scrim": scrim}
+
+
+def facade_plane(facade):
+    return CANAL + 3.0 if facade == "scrim" else FACADE_AT
+
+
+def shadow_light(scene, level, centre, top, facade, frames, sweep):
+    """A hard theatre light on a small pontoon on the west side of the
+    canal, low over the water, throwing the strider's shadow large across
+    the canal onto the facade. Sweeping, it rides along the pontoon and
+    back, so the shadow walks along the wall."""
+    at = Vector((SHADOW_LIGHT[0], centre.y + SHADOW_LIGHT[1], level + SHADOW_LIGHT[2]))
+    middle = Vector((centre.x, centre.y, level + (top - level) * 0.45))
+    reach = (facade_plane(facade) - at.x) / (middle.x - at.x)
+    aim = bpy.data.objects.new("Shadow aim", None)
+    aim.location = at + (middle - at) * reach
+    scene.collection.objects.link(aim)
+    dark = material("Fixture", (0.02, 0.02, 0.022), metallic=0.6, roughness=0.4)
+    rig = bpy.data.objects.new("Shadow rig", None)
+    rig.location = at
+    scene.collection.objects.link(rig)
+    long = 2.4 + (SWEEP if sweep else 0)
+    solid("Light pontoon", (at.x - 1.2, at.y - long, level - 0.3), (at.x + 1.2, at.y + long, level + 0.15),
+                    material("Pontoon", (0.03, 0.03, 0.03), roughness=0.6), 0.05)
+    spot = bpy.data.lights.new("Shadow light", 'SPOT')
+    spot.energy = SHADOW_POWER
+    spot.color = (1.0, 0.96, 0.9)
+    spot.spot_size = math.radians(55)
+    spot.spot_blend = 0.25
+    spot.shadow_soft_size = SHADOW_SOFTNESS
+    light = bpy.data.objects.new("Shadow light", spot)
+    scene.collection.objects.link(light)
+    light.parent = rig
+    track = light.constraints.new('TRACK_TO')
+    track.target = aim
+    bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.2, depth=0.5, location=(0, 0, 0))
+    can = bpy.context.object
+    can.name = "Shadow fixture"
+    can.data.materials.append(dark)
+    can.parent = rig
+    can.visible_shadow = False
+    can.constraints.new('TRACK_TO').target = aim
+    bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.6, depth=0.3, location=(0, 0, -0.4))
+    stand = bpy.context.object
+    stand.data.materials.append(dark)
+    stand.parent = rig
+    stand.visible_shadow = False
+    if sweep:
+        rig.location.y = at.y - SWEEP
+        rig.keyframe_insert("location", index=1, frame=1)
+        rig.location.y = at.y + SWEEP
+        rig.keyframe_insert("location", index=1, frame=frames)
+    return at, aim.location
+
+
+def shadow_camera(scene, level, light, wall, centre):
+    """From a boat further down the canal, the strider on the water before
+    the facade and its shadow on it, the light off to the left."""
+    data = bpy.data.cameras.new("Shadow camera")
+    data.lens = 20
+    data.dof.use_dof = True
+    data.dof.focus_distance = (Vector(SHADOW_EYE) + Vector((0, centre.y, level)) - centre).length
+    data.dof.aperture_fstop = 8
+    cam = bpy.data.objects.new("Shadow camera", data)
+    scene.collection.objects.link(cam)
+    cam.location = Vector(SHADOW_EYE) + Vector((0, centre.y, level))
+    look = centre.lerp(Vector((wall.x, wall.y, wall.z)), 0.45)
+    look.z = level + 5.0
+    cam.rotation_euler = (look - cam.location).to_track_quat('-Z', 'Y').to_euler()
+    return cam
+
+
+def swarm_bridge_camera(scene, level, cluster, spacing):
+    """From a boat behind the swarm, looking along the canal past it into
+    the bridge's arch."""
+    data = bpy.data.cameras.new("Bridge camera")
+    data.lens = 28
+    data.dof.use_dof = True
+    data.dof.focus_distance = 4.0 * spacing
+    data.dof.aperture_fstop = 8
+    cam = bpy.data.objects.new("Bridge camera", data)
+    scene.collection.objects.link(cam)
+    cam.location = (cluster.x + 1.2 * spacing, cluster.y - 4.0 * spacing, level + 1.8)
+    look = Vector((cluster.x - 0.3 * spacing, cluster.y + 2.5, level + 1.1))
+    cam.rotation_euler = (look - Vector(cam.location)).to_track_quat('-Z', 'Y').to_euler()
+    return cam
+
+
+def detail_camera(scene, level, cluster, spacing):
+    """Low over the water a few paces from the swarm's nearest strider, its
+    float and the light under it in view, the others behind."""
+    u, v, _ = SWARM[DETAIL]
+    one = Vector((cluster.x + u * spacing, cluster.y + v * spacing, level))
+    data = bpy.data.cameras.new("Detail camera")
+    data.lens = 28
+    data.dof.use_dof = True
+    data.dof.aperture_fstop = 2.8
+    cam = bpy.data.objects.new("Detail camera", data)
+    scene.collection.objects.link(cam)
+    cam.location = one + Vector((-0.5 * spacing, -1.6 * spacing, 0.8))
+    look = one + Vector((0, 0, 0.5))
+    data.dof.focus_distance = (look - cam.location).length
+    cam.rotation_euler = (look - cam.location).to_track_quat('-Z', 'Y').to_euler()
+    return cam
+
+
+# The schematic sheets: drawn flat in the x–z plane at y = SHEET, seen by an
+# orthographic camera from -y, in the Workbench renderer, black on white.
+SHEET = -30.0
+INK = (0.0, 0.0, 0.0, 1.0)
+STRUT_INK = (0.05, 0.12, 0.45, 1.0)
+CABLE_INK = (0.85, 0.12, 0.05, 1.0)
+FLOAT_INK = (0.55, 0.55, 0.55, 1.0)
+WATER_INK = (0.82, 0.9, 0.97, 1.0)
+WATER_LINE = (0.35, 0.6, 0.9, 1.0)
+
+
+class Sheet:
+    def __init__(self, size):
+        self.size = size
+        self.points = []
+
+    def bar(self, a, b, width=None, colour=INK, depth=SHEET):
+        a, b = Vector((a[0], a[1])), Vector((b[0], b[1]))
+        w = (width or self.size * 0.004) / 2
+        along = (b - a).normalized()
+        side = Vector((-along.y, along.x)) * w
+        bm = bmesh.new()
+        bm.faces.new([bm.verts.new((p.x, depth, p.y)) for p in (a - side, b - side, b + side, a + side)])
+        o = mesh_object("Ink", bm, ink("Ink " + "-".join(f"{c:.2f}" for c in colour), colour))
+        self.points += [a, b]
+        return o
+
+    def text(self, at, body, size=None, align='CENTER', colour=INK):
+        size = size or self.size * 0.04
+        curve = bpy.data.curves.new("Label", 'FONT')
+        curve.body = body
+        curve.size = size
+        curve.align_x = align
+        curve.align_y = 'CENTER'
+        o = bpy.data.objects.new("Label", curve)
+        o.location = (at[0], SHEET, at[1])
+        o.rotation_euler = (math.radians(90), 0, 0)
+        curve.materials.append(ink("Ink " + "-".join(f"{c:.2f}" for c in colour), colour))
+        bpy.context.scene.collection.objects.link(o)
+        width = size * 0.55 * len(body)
+        left = {'LEFT': at[0], 'RIGHT': at[0] - width, 'CENTER': at[0] - width / 2}[align]
+        self.points += [Vector((left, at[1] - size / 2)), Vector((left + width, at[1] + size / 2))]
+
+    def dimension(self, a, b, label, outward):
+        """A dimension line from a to b with ticks at its ends and its
+        length beside its middle, on the side `outward` points to."""
+        a, b = Vector(a), Vector(b)
+        along = (b - a).normalized()
+        tick = Vector((-along.y, along.x)) * self.size * 0.02
+        self.bar(a, b)
+        self.bar(a - tick, a + tick)
+        self.bar(b - tick, b + tick)
+        middle = (a + b) / 2 + Vector(outward) * self.size * 0.05
+        self.text(middle, label, align='CENTER')
+
+    def scale_bar(self, at, length):
+        """Alternating black and white quarters, 0 and the length below."""
+        quarter = length / 4
+        h = self.size * 0.012
+        for k in range(4):
+            x = at[0] + k * quarter
+            self.bar((x, at[1]), (x + quarter, at[1]), width=2 * h, colour=INK if k % 2 == 0 else (1, 1, 1, 1))
+        self.bar((at[0], at[1] - h), (at[0] + length, at[1] - h), width=self.size * 0.002)
+        self.bar((at[0], at[1] + h), (at[0] + length, at[1] + h), width=self.size * 0.002)
+        for x, label in ((at[0], "0"), (at[0] + length / 2, f"{length / 2:g} m"), (at[0] + length, f"{length:g} m")):
+            self.text((x, at[1] - 4 * h), label, size=self.size * 0.03)
+
+    def render(self, scene, path):
+        low = Vector((min(p.x for p in self.points), min(p.y for p in self.points)))
+        high = Vector((max(p.x for p in self.points), max(p.y for p in self.points)))
+        middle = (low + high) / 2
+        aspect = scene.render.resolution_x / scene.render.resolution_y
+        width = max(high.x - low.x, (high.y - low.y) * aspect) * 1.08
+        data = bpy.data.cameras.new("Sheet camera")
+        data.type = 'ORTHO'
+        data.ortho_scale = width
+        data.clip_end = 200
+        cam = bpy.data.objects.new("Sheet camera", data)
+        scene.collection.objects.link(cam)
+        cam.location = (middle.x, SHEET - 50, middle.y)
+        cam.rotation_euler = (math.radians(90), 0, 0)
+        scene.camera = cam
+        scene.render.engine = 'BLENDER_WORKBENCH'
+        scene.display.shading.light = 'FLAT'
+        scene.display.shading.color_type = 'MATERIAL'
+        scene.display.shading.show_shadows = False
+        scene.display.shading.show_object_outline = False
+        scene.display.render_aa = '16'
+        scene.view_settings.view_transform = 'Standard'
+        scene.view_settings.look = 'None'
+        world = bpy.data.worlds.new("Paper")
+        world.color = (1, 1, 1)
+        scene.world = world
+        scene.render.resolution_percentage = 100
+        scene.render.filepath = path
+        bpy.ops.render.render(write_still=True)
+
+
+def nice(length):
+    """A round length, 1, 2 or 5 times a power of ten, near a quarter of `length`."""
+    rough = length / 4
+    power = 10 ** math.floor(math.log10(rough))
+    return min((f * power for f in (1, 2, 5, 10)), key=lambda v: abs(v - rough))
+
+
+def census(scale):
+    """Struts, cables and the struts' length end to end, from the export."""
+    import json
+    with open(JSON) as f:
+        frame = json.load(f)["frames"][0]
+    at = {j["name"][len("Joint_"):]: Vector(j["matrix"][12:15]) for j in frame["joints"]}
+    pushes, pulls = frame["intervals"]["push"], frame["intervals"]["pull"]
+    lengths = [(at[a] - at[b]).length * scale for a, b in (p["name"].split("_")[1:] for p in pushes)]
+    return len(pushes), len(pulls), sum(lengths), lengths
+
+
+def ink(name, colour):
+    m = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+    m.diffuse_color = colour
+    return m
+
+
+def ink_strider(collection, scale, cable_radius):
+    """Struts blue, cables red and thickened to show, floats grey: the
+    Workbench colours of the strider's objects, carried by their materials
+    since instances show those and not their objects' own colours."""
+    for o in collection.all_objects:
+        if o.name.startswith("Pull_"):
+            colour = ink("Cable ink", CABLE_INK)
+            o.scale.x = o.scale.z = cable_radius / scale
+        elif o.name.startswith("Float"):
+            colour = ink("Float ink", FLOAT_INK)
+        else:
+            colour = ink("Strut ink", STRUT_INK)
+        for slot in o.material_slots:
+            slot.link = 'OBJECT'
+            slot.material = colour
+
+
+def instance(collection, name, place, turn, scale, plan):
+    one = bpy.data.objects.new(name, None)
+    one.instance_type = 'COLLECTION'
+    one.instance_collection = collection
+    bpy.context.scene.collection.objects.link(one)
+    lay = Matrix.Rotation(math.radians(90), 4, 'X') if plan else Matrix.Identity(4)
+    one.matrix_world = Matrix.Translation((place[0], 0, place[1])) @ lay @ \
+        Matrix.Rotation(math.radians(turn), 4, 'Z') @ Matrix.Scale(scale, 4)
+    return one
+
+
+def gather(collection, objects, centre, level):
+    for o in objects:
+        collection.objects.link(o)
+        bpy.context.scene.collection.objects.unlink(o)
+    collection.instance_offset = (centre.x, centre.y, level)
+    bpy.context.view_layer.layer_collection.children[collection.name].exclude = True
+
+
+def extent(members, made, centre, level, scale):
+    """The strider's reach from its middle at the water line, each way."""
+    points = [o.matrix_world.translation - Vector((centre.x, centre.y, level)) for o in members
+              if o.name.startswith("Joint_")]
+    for f in made:
+        for corner in f.bound_box:
+            points.append(f.matrix_world @ Vector(corner) - Vector((centre.x, centre.y, level)))
+    low = Vector((min(p.x for p in points), min(p.y for p in points), min(p.z for p in points))) * scale
+    high = Vector((max(p.x for p in points), max(p.y for p in points), max(p.z for p in points))) * scale
+    return low, high
+
+
+def strider_sheet(scene, collection, low, high, scale, title, path):
+    """One strider seen from the side above and from above below it, with
+    its length, width and height, a scale bar and its census."""
+    size = max(high - low)
+    sheet = Sheet(size)
+    ink_strider(collection, scale, size / 900)
+    struts, cables, total, lengths = census(scale)
+    length, width, height = high.y - low.y, high.x - low.x, high.z
+    gap = 0.35 * size
+    plan_z = low.z - gap - high.y
+    instance(collection, "Side view", (0, 0), 0, scale, plan=False)
+    instance(collection, "Top view", (0, plan_z), 0, scale, plan=True)
+    span = size * 0.08
+    sheet.bar((low.x - span, 0), (high.x + span, 0), width=size * 0.003, colour=WATER_LINE)
+    sheet.text((low.x - span, size * 0.03), "water line", size=size * 0.025, align='LEFT', colour=WATER_LINE)
+    right = high.x + span
+    sheet.dimension((right, 0), (right, high.z), f"{height:.2f} m", (2.2, 0))
+    sheet.dimension((right, plan_z + low.y), (right, plan_z + high.y), f"{length:.2f} m", (2.2, 0))
+    bottom = plan_z + low.y - span
+    sheet.dimension((low.x, bottom), (high.x, bottom), f"{width:.2f} m", (0, -1))
+    sheet.text((low.x - span, high.z * 0.5), "side", align='RIGHT')
+    sheet.text((low.x - span, plan_z), "top", align='RIGHT')
+    sheet.text((0, high.z + size * 0.2), title, size=size * 0.06)
+    sheet.text((0, high.z + size * 0.1),
+               f"{struts} struts, {total:.1f} m in all   ·   {cables} cables   ·   "
+               f"{length:.2f} long × {width:.2f} wide × {height:.2f} m high")
+    sheet.scale_bar((low.x, bottom - size * 0.22), nice(size))
+    sheet.text((high.x, bottom - size * 0.22), "struts", size=size * 0.03, align='RIGHT', colour=STRUT_INK)
+    sheet.text((high.x, bottom - size * 0.27), "cables", size=size * 0.03, align='RIGHT', colour=CABLE_INK)
+    print(f"{title}: {struts} struts, {cables} cables, struts {total:.2f} m in all "
+          f"(shortest {min(lengths):.3f} m, longest {max(lengths):.3f} m); "
+          f"{length:.2f} m long, {width:.2f} m wide, {height:.2f} m high above the water")
+    sheet.render(scene, path)
+
+
+def swarm_sheet(scene, collection, low, high, scale, spacing, path):
+    """The swarm from above on its stretch of canal: each strider where it
+    floats, turned its way, the distance from each to its nearest, the
+    whole cluster's length and width."""
+    size = 4 * spacing
+    sheet = Sheet(size)
+    ink_strider(collection, scale, size / 1200)
+    places = [(u * spacing, v * spacing, turn) for u, v, turn in SWARM]
+    for i, (x, z, turn) in enumerate(places):
+        instance(collection, f"Strider {i + 1}", (x, z), turn, scale, plan=True)
+    reach = max(abs(c) for c in (low.x, low.y, high.x, high.y))
+    xs = [x for x, _, _ in places]
+    zs = [z for _, z, _ in places]
+    x0, x1, z0, z1 = min(xs) - reach, max(xs) + reach, min(zs) - reach, max(zs) + reach
+    sheet.bar((x0 - 0.3 * size, (z0 + z1) / 2), (x1 + 0.3 * size, (z0 + z1) / 2),
+              width=(z1 - z0) + 0.5 * size, colour=WATER_INK, depth=20)
+    drawn = set()
+    apart = []
+    for i, (x, z, _) in enumerate(places):
+        j = min((k for k in range(len(places)) if k != i),
+                key=lambda k: math.hypot(places[k][0] - x, places[k][1] - z))
+        pair = tuple(sorted((i, j)))
+        if pair in drawn:
+            continue
+        drawn.add(pair)
+        a, b = Vector((x, z)), Vector(places[j][:2])
+        apart.append((b - a).length)
+        sheet.bar(a, b, width=size * 0.003)
+        side = (b - a).normalized()
+        sheet.text((a + b) / 2 + Vector((-side.y, side.x)) * size * 0.035, f"{(b - a).length:.2f} m", size=size * 0.03)
+    sheet.dimension((x0, z0 - 0.12 * size), (x1, z0 - 0.12 * size), f"{x1 - x0:.1f} m", (0, -1))
+    sheet.dimension((x1 + 0.12 * size, z0), (x1 + 0.12 * size, z1), f"{z1 - z0:.1f} m", (2.6, 0))
+    sheet.text(((x0 + x1) / 2, z1 + 0.22 * size), "Swarm of Water Striders: layout from above", size=size * 0.05)
+    sheet.text(((x0 + x1) / 2, z1 + 0.13 * size),
+               f"{len(places)} striders, each {high.z:.2f} m high and {high.y - low.y:.2f} × {high.x - low.x:.2f} m, "
+               f"each {min(apart):.1f} to {max(apart):.1f} m from the nearest; the canal runs up the page", size=size * 0.03)
+    sheet.scale_bar((x0, z0 - 0.3 * size), nice(size))
+    print(f"Swarm: {len(places)} striders, each {min(apart):.2f} to {max(apart):.2f} m from its nearest, "
+          f"the cluster {x1 - x0:.1f} × {z1 - z0:.1f} m")
+    sheet.render(scene, path)
+
+
+def sweep_movie(scene, preview, path, frames):
+    """The light sweeping, rendered frame by frame and made an H.264 mp4."""
+    import subprocess
+    folder = path[:-len(".mp4")] + "-frames"
+    scene.frame_start, scene.frame_end = 1, frames
+    scene.frame_step = SWEEP_PREVIEW_STEP if preview else 1
+    scene.render.filepath = os.path.join(folder, "")
+    bpy.ops.render.render(animation=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", f"{FPS / scene.frame_step:g}",
+                    "-pattern_type", "glob", "-i", os.path.join(folder, "*.png"),
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-r", f"{FPS}", path], check=True)
+
+
 def render_settings(scene, preview):
     scene.render.engine = 'CYCLES'
     try:
@@ -915,11 +1448,16 @@ def render_settings(scene, preview):
     scene.view_settings.look = 'AgX - Medium High Contrast'
 
 
-def main():
-    said = arguments()
-    preview = "--preview" in said
+def main(said):
+    final = "--final" in said
+    facade = option(said, "--shadow", None)
+    by_bridge = "--bridge" in said
+    detail = "--detail" in said
+    schematic = "--schematic" in said
+    alf = facade or by_bridge or detail or schematic
+    preview = "--preview" in said or (alf and not final)
     close = "--close" in said
-    many = "--swarm" in said or close
+    many = "--swarm" in said or close or by_bridge or detail
     scene = empty_scene()
     frames = scene.frame_end
     collection, members = import_water_strider()
@@ -932,20 +1470,45 @@ def main():
     centre = sum(under, start=under[0] * 0) / len(under)
     centre.z = level
     reach = max((Vector((f.x, f.y, 0)) - Vector((centre.x, centre.y, 0))).length for f in under) + FLOAT_RADIUS
+    os.makedirs(ALF, exist_ok=True)
+    if schematic:
+        low, high = extent(members, made, centre, level, 1.0)
+        gather(collection, [strider, upright] + made, centre, level)
+        scene.render.resolution_x, scene.render.resolution_y = 1920, 1080
+        if many:
+            scale = SWARM_HEIGHT / (top - level)
+            strider_sheet(scene, collection, low * scale, high * scale, scale, "One small Water Strider",
+                          os.path.join(ALF, "swarm-schematic-strider.png"))
+            for o in list(bpy.data.objects):
+                if o.name.split(".")[0] in ("Ink", "Label", "Sheet camera", "Side view", "Top view"):
+                    bpy.data.objects.remove(o, do_unlink=True)
+            swarm_sheet(scene, collection, low * scale, high * scale, scale, 1.7 * reach * scale,
+                        os.path.join(ALF, "swarm-schematic-layout.png"))
+        else:
+            strider_sheet(scene, collection, low, high, 1.0, "Shadow Strider",
+                          os.path.join(ALF, "shadow-strider-schematic.png"))
+        return
     water(level, frames)
     quays(level)
     houses(level)
     lamps(level)
     bollards(level)
     visitors(level, close)
-    bridge(level)
+    bridge(level, float(option(said, "--bridge-span", BRIDGE_SPAN)),
+           float(option(said, "--bridge-height", BRIDGE_HEIGHT)))
     if many:
-        spacing, cluster = swarm(collection, [strider, upright] + made, centre, level, top, reach, close)
+        along = BRIDGE_AT - SWARM_BEFORE_BRIDGE if by_bridge else None
+        spacing, cluster = swarm(collection, [strider, upright] + made, centre, level, top, reach, close, along)
         height, distance, eye, aside, drop = SWARM_HEIGHT, 4.0 * spacing, 3.4, 0.1, 0.14
     else:
         bob(strider)
         underwater_lights(level, under, top)
         height, distance, eye, aside, drop = top - level, 12.5, 1.6, 0.3, 0.0
+    if facade:
+        FACADES[facade](level)
+        sweep = "--movie" in said
+        frames = FPS * SWEEP_SECONDS if sweep else frames
+        light, wall = shadow_light(scene, level, centre, top, facade, frames, sweep)
     orbit = orbit_camera(scene, centre, height, frames)
     cover = cover_camera(scene, centre, height, distance, eye, aside, drop)
     city_night(scene)
@@ -953,7 +1516,26 @@ def main():
     os.makedirs(FOLDER, exist_ok=True)
     name = "WaterStriders" if many else "WaterStrider"
     scene.camera = close_camera(scene, cluster, level, spacing) if close else cover
+    if facade:
+        scene.camera = shadow_camera(scene, level, light, wall, centre)
+        name = f"ShadowStrider-{facade}"
+    elif by_bridge:
+        scene.camera = swarm_bridge_camera(scene, level, cluster, spacing)
+        name = "WaterStriders-bridge"
+    elif detail:
+        scene.camera = detail_camera(scene, level, cluster, spacing)
+        name = "WaterStriders-detail"
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(FOLDER, f"{name}.blend"))
+    suffix = "-preview" if preview else ""
+    if alf:
+        if "--movie" in said and facade:
+            sweep_movie(scene, preview, os.path.join(ALF, f"shadow-strider-{facade}-sweep{suffix}.mp4"), frames)
+            return
+        still = f"shadow-strider-{facade}" if facade else "swarm-bridge" if by_bridge else "swarm-strider-detail"
+        scene.frame_set(1)
+        scene.render.filepath = os.path.join(ALF, f"{still}{suffix}.png")
+        bpy.ops.render.render(write_still=True)
+        return
     if "--still" in said:
         scene.frame_set(1)
         still = "swarm-close" if close else "swarm" if many else "still"
@@ -965,4 +1547,13 @@ def main():
         bpy.ops.render.render(animation=True)
 
 
-main()
+def each_facade(said):
+    """--shadow all: the same, once for each facade."""
+    if option(said, "--shadow", None) != "all":
+        return [said]
+    at = said.index("--shadow") + 1
+    return [said[:at] + [facade] + said[at + 1:] for facade in FACADES]
+
+
+for run in each_facade(arguments()):
+    main(run)

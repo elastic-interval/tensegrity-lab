@@ -82,3 +82,36 @@ the welding document, figures and the draft Bouwboek — comes from one build:
 and the Bouwboek as a PDF from that ([WeasyPrint](https://weasyprint.org/) needed):
 
     python3 scripts/bouwboek/pdf.py HeadlessHug-<date>/HeadlessHug-bouwboek-<date>.md
+
+### Renders for the Amsterdam Light Festival 2027
+
+Each piece is exported once, then built and rendered in Blender (`Blender` here is
+`/Applications/Blender.app/Contents/MacOS/Blender`), from the project folder.
+Everything goes to `renders/alf-2027/`. Without `--final` a render is a quick
+preview (40% size, few samples, its name ending `-preview`); with it, full quality.
+The schematics are always full size.
+
+    cargo test --release --lib export_water_strider_for_blender -- --ignored --nocapture
+    cargo test --release --lib export_open_claw_for_blender -- --ignored --nocapture
+
+Shadow Strider (`scripts/water_strider.py`), the strider throwing its shadow on a
+facade across the canal: `nemo` (curved copper wall), `museum` (flat light stone),
+`scrim` (a screen on the quay), or `all`:
+
+    Blender -b --python scripts/water_strider.py -- --shadow all [--final]           # shadow-strider-<facade>.png
+    Blender -b --python scripts/water_strider.py -- --shadow museum --movie [--final] # shadow-strider-museum-sweep.mp4, 10 s
+    Blender -b --python scripts/water_strider.py -- --schematic                      # shadow-strider-schematic.png
+
+The schematic prints the strut count, cable count, total strut length and size.
+
+Swarm of Water Striders:
+
+    Blender -b --python scripts/water_strider.py -- --bridge [--bridge-span 14 --bridge-height 3] [--final]  # swarm-bridge.png
+    Blender -b --python scripts/water_strider.py -- --swarm --schematic   # swarm-schematic-strider.png, swarm-schematic-layout.png
+    Blender -b --python scripts/water_strider.py -- --detail [--final]    # swarm-strider-detail.png
+
+`--bridge-span` is the arch's width at the water and `--bridge-height` its clearance at the crown, in metres.
+
+Open Claw's cover, landscape 1920×1080 and portrait 1080×1350:
+
+    Blender -b --python scripts/open_claw.py -- --cover [--final]   # open-claw-cover-landscape.png, open-claw-cover-portrait.png
