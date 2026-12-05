@@ -17,6 +17,8 @@ Then, from the project folder, build the scene and render:
     Blender -b --python scripts/open_claw.py -- --movie            # open-claw/OpenClaw-penumbra.mp4
     Blender -b --python scripts/open_claw.py -- --slides           # open-claw/OpenClaw-slides.mp4
     Blender -b --python scripts/open_claw.py -- --preview --still --movie   # small and quick
+    Blender -b --python scripts/open_claw.py -- --flyover          # renders/alf-2027/open-claw-flyover-preview.mp4
+    Blender -b --python scripts/open_claw.py -- --flyover --final  # renders/alf-2027/open-claw-flyover.mp4
     Blender -b --python scripts/open_claw.py -- --cover            # renders/alf-2027/open-claw-cover-*-preview.png
     Blender -b --python scripts/open_claw.py -- --cover --final    # renders/alf-2027/open-claw-cover-*.png
 
@@ -31,6 +33,10 @@ it saves open-claw/OpenClaw.blend to open and adjust.
 --cover makes the ALF 2027 cover, landscape 1920×1080 and portrait
 1080×1350, from COVER_HEIGHT up, framed to take in the whole piece and the
 web of shadows the light casts on the ground; small and quick unless --final.
+
+--flyover is a slow flight FLYOVER_SECONDS long while the light turns: from
+high over the square, as the high view, round FLYOVER_TURN degrees and down
+to eye height, as the far view; small and quick unless --final.
 """
 
 import bpy
@@ -98,6 +104,8 @@ COVERS = (("landscape", 1920, 1080), ("portrait", 1080, 1350))
 ABOVE_APEX = 0.6
 MARGIN = 0.04
 SEED = 2026
+FLYOVER_SECONDS = 30
+FLYOVER_TURN = 120
 
 
 def arguments():
@@ -533,6 +541,55 @@ def slides(scene, preview, view):
                     os.path.join(FOLDER, name + ".mp4")], check=True)
 
 
+def looking_at(cam, centre):
+    """Where the camera's line of sight passes the piece's vertical axis."""
+    ahead = cam.matrix_world.to_quaternion() @ Vector((0, 0, -1))
+    flat = Vector((ahead.x, ahead.y, 0))
+    across = Vector((centre.x - cam.location.x, centre.y - cam.location.y, 0))
+    return cam.location + ahead * (across.dot(flat) / flat.length_squared)
+
+
+def flyover(scene, centre, high, low, final):
+    """Round FLYOVER_TURN degrees from the high view down to the low one,
+    easing in and out, the light turning on all the while."""
+    scene.frame_end = FPS * FLYOVER_SECONDS
+    for curve in bpy.data.objects["Orbit"].animation_data.action.fcurves:
+        curve.modifiers.new('CYCLES')
+    ends = []
+    for cam in (high, low):
+        off = cam.location - centre
+        ends.append((math.atan2(off.y, off.x), off.xy.length, off.z, looking_at(cam, centre).z))
+    data = bpy.data.cameras.new("Flyover camera")
+    data.lens = low.data.lens
+    cam = bpy.data.objects.new("Flyover camera", data)
+    scene.collection.objects.link(cam)
+    start, end = ends
+    turn = math.radians(FLYOVER_TURN)
+    for frame in range(1, scene.frame_end + 1):
+        t = (frame - 1) / (scene.frame_end - 1)
+        s = t * t * (3 - 2 * t)
+        bearing = end[0] - turn * (1 - s)
+        distance, height, look_z = (a + (b - a) * s for a, b in zip(start[1:], end[1:]))
+        lens = high.data.lens + (low.data.lens - high.data.lens) * s
+        cam.location = centre + Vector((math.cos(bearing) * distance, math.sin(bearing) * distance, height))
+        cam.rotation_euler = (Vector((centre.x, centre.y, look_z)) - cam.location).to_track_quat('-Z', 'Y').to_euler()
+        data.lens = lens
+        cam.keyframe_insert("location", frame=frame)
+        cam.keyframe_insert("rotation_euler", frame=frame)
+        data.keyframe_insert("lens", frame=frame)
+    scene.camera = cam
+    name = "open-claw-flyover" + ("" if final else "-preview")
+    frames = os.path.join(ALF, name + "-frames")
+    if not final:
+        scene.frame_step = PREVIEW_STEP
+    scene.render.filepath = os.path.join(frames, "")
+    bpy.ops.render.render(animation=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", f"{FPS / scene.frame_step:g}",
+                    "-pattern_type", "glob", "-i", os.path.join(frames, "*.png"),
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-r", f"{FPS}",
+                    os.path.join(ALF, name + ".mp4")], check=True)
+
+
 def main():
     said = arguments()
     preview = "--preview" in said
@@ -578,6 +635,10 @@ def main():
         final = "--final" in said
         render_settings(scene, not final)
         covers(scene, members, centre, extent, final)
+    if "--flyover" in said:
+        final = "--final" in said
+        render_settings(scene, not final)
+        flyover(scene, centre, overview, eye, final)
 
 
 main()
