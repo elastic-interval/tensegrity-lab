@@ -25,7 +25,7 @@ For the Amsterdam Light Festival 2027 (renders/alf-2027/, see README.md):
 --shadow nemo|museum|scrim|hoop|hoops|all throws the strider's shadow from a
 light on a pontoon onto a facade across the canal (hoop: where there is
 none, a lycra hexagon in a hoop on the quay edge, the light narrowed to it;
-hoops: two unlike screens side by side, each with its own light), and with --movie sweeps the light
+hoops: one on each side of the canal, each with its own light), and with --movie sweeps the light
 for 10 s; --schematic (with --swarm, for the small one and the swarm's
 layout) draws it side and top on white with its dimensions and prints its
 census; --view NAME|all sees the swarm beside the quay from one of VIEWS,
@@ -115,18 +115,25 @@ SWEEP_PREVIEW_STEP = 3
 # its own way along the canal, clear of the moored boat; each hoop stands
 # where the strider's shadow falls, turned to face its light, whose beam is
 # narrowed to the circle within the polygon. A screen is its hoop's
-# radius, its lycra's corners and its light's way along.
+# radius, its lycra's corners, its light's way along, and its side: 1 the
+# east quay, lit from the west, -1 the west quay, lit from the east.
 HOOP_AT = CANAL + 0.6
 HOOP_LIFT = 0.3
 HOOP_LIGHT = (-10.5, 0.3)
 SAG = 0.1
+# The screens' lights are gentle, cool white LEDs, like moonlight, not the
+# theatre light thrown on a building.
+SCREEN_POWER = 9000
+SCREEN_COLOUR = (0.82, 0.88, 1.0)
 SCREENS = {
-    "hoop": ((5.0, 6, -5.0),),
-    "hoops": ((4.0, 6, -5.0), (3.5, 4, -12.0)),
+    "hoop": ((5.0, 6, -5.0, 1),),
+    "hoops": ((4.5, 6, -5.0, 1), (4.5, 6, -5.0, -1)),
 }
-# Two screens are seen from across the canal, beside them, the strider to
-# one side of them and the lights behind.
-HOOPS_EYE = (-9.0, 11.0, 1.7)
+# Two screens face each other across the canal, both turned toward the
+# camera looking up the canal at HOOPS_EYE, the moored boat moved to
+# HOOPS_BOAT, out of the lights' way.
+HOOPS_EYE = (0.0, -22.0, 2.2)
+HOOPS_BOAT = (-6.5, -10.0)
 
 
 def arguments():
@@ -746,7 +753,7 @@ def sloep(level, x, y, rnd, materials):
     bpy.context.scene.collection.objects.link(o)
 
 
-def visitors(level, close):
+def visitors(level, close, boat=None):
     """Onlookers on the quays, a tour boat further along, and a small boat
     with people in it beside the striders, on their left as the camera
     sees them."""
@@ -754,7 +761,7 @@ def visitors(level, close):
     materials = people_materials()
     onlookers(level, rnd, materials)
     tour_boat(level, -8.0, 30.0)
-    x, y = (1.0, 10.0) if close else (-6.5, 2.0)
+    x, y = boat or ((1.0, 10.0) if close else (-6.5, 2.0))
     sloep(level, x, y, rnd, materials)
 
 
@@ -989,13 +996,14 @@ def mesh_object(name, bm, mat):
     return o
 
 
-def clear_east(level, y0, y1, houses_too=True):
-    """Take away what stands on the east quay between y0 and y1 that would
-    hide the facade or light it: the houses there, and the street lamps."""
+def clear_east(level, y0, y1, houses_too=True, bank=1):
+    """Take away what stands on the east quay (the west, bank -1) between y0
+    and y1 that would hide the facade or light it: the houses there, and
+    the street lamps."""
     for o in list(bpy.data.objects):
         x, y = o.location.x, o.location.y
         house = houses_too and o.name.startswith("East ") and y - 9 < y1 and y > y0
-        lamp = CANAL < x < CANAL + 1.5 and y0 - 6 < y < y1 + 6 and o.type in ('MESH', 'LIGHT') \
+        lamp = CANAL < bank * x < CANAL + 1.5 and y0 - 6 < y < y1 + 6 and o.type in ('MESH', 'LIGHT') \
             and (o.name.startswith("Cylinder") or o.name.startswith("Street lamp"))
         if house or lamp:
             bpy.data.objects.remove(o, do_unlink=True)
@@ -1077,34 +1085,35 @@ def scrim(level):
 
 
 def hoop_light(level, centre, screen):
-    return Vector((HOOP_LIGHT[0], centre.y + screen[2], level + HOOP_LIGHT[1]))
+    return Vector((screen[3] * HOOP_LIGHT[0], centre.y + screen[2], level + HOOP_LIGHT[1]))
 
 
 def hoop_centre(level, centre, screen):
     light = hoop_light(level, centre, screen)
-    along = light.y + (centre.y - light.y) * (HOOP_AT - light.x) / (centre.x - light.x)
-    return Vector((HOOP_AT, along, level + QUAY_HEIGHT + HOOP_LIFT + screen[0]))
+    at = screen[3] * HOOP_AT
+    along = light.y + (centre.y - light.y) * (at - light.x) / (centre.x - light.x)
+    return Vector((at, along, level + QUAY_HEIGHT + HOOP_LIFT + screen[0]))
 
 
 def hoop_inner(screen):
     """How far the lycra reaches from the middle where it reaches least:
     half-way along an edge, drawn in."""
-    radius, corners, _ = screen
+    radius, corners = screen[:2]
     tied = radius - 0.25
     return tied * math.cos(math.pi / corners) - SAG * 2 * tied * math.sin(math.pi / corners)
 
 
 def hoop(level, centre, screen):
-    """A big aluminium hoop on the quay's edge facing its light, braced back
+    """A big aluminium hoop on a quay's edge facing its light, braced back
     to the street and clamped over the quay wall, a white lycra polygon
     stretched in it from its corner ties."""
-    radius, sides, _ = screen
+    radius, sides, _, bank = screen
     middle = hoop_centre(level, centre, screen)
     facing = hoop_light(level, centre, screen) - middle
     facing.z = 0
     facing.normalize()
     across = Vector((-facing.y, facing.x, 0))
-    clear_east(level, middle.y - radius, middle.y + radius, houses_too=False)
+    clear_east(level, middle.y - radius, middle.y + radius, houses_too=False, bank=bank)
     metal = material("Hoop", (0.6, 0.6, 0.62), metallic=0.9, roughness=0.35)
     bpy.ops.mesh.primitive_torus_add(major_radius=radius, minor_radius=0.08, major_segments=96,
                                      minor_segments=12, location=middle)
@@ -1124,7 +1133,8 @@ def hoop(level, centre, screen):
         back = Vector((brace.x, brace.y, z0)) - facing * 3.5
         tube_between("Hoop brace", brace, back, 0.05, metal)
         box("Brace foot", (back.x - 0.5, back.y - 0.4, z0), (back.x + 0.5, back.y + 0.4, z0 + 0.15), metal)
-        box("Quay clamp", (CANAL - 0.08, foot.y - 0.3, z0 - 0.6), (foot.x + 0.4, foot.y + 0.3, z0 + 0.1), metal)
+        edge, outer = bank * (CANAL - 0.08), foot.x + bank * 0.4
+        box("Quay clamp", (min(edge, outer), foot.y - 0.3, z0 - 0.6), (max(edge, outer), foot.y + 0.3, z0 + 0.1), metal)
     tie_at = radius - 0.25
     corners = [on_ring(math.radians(90 + 360 * k / sides), tie_at) for k in range(sides)]
     bm = bmesh.new()
@@ -1198,8 +1208,8 @@ def shadow_light(scene, level, centre, top, facade, frames, sweep, screen=None):
     solid("Light pontoon", (at.x - 1.2, at.y - long, level - 0.3), (at.x + 1.2, at.y + long, level + 0.15),
                     material("Pontoon", (0.03, 0.03, 0.03), roughness=0.6), 0.05)
     spot = bpy.data.lights.new("Shadow light", 'SPOT')
-    spot.energy = SHADOW_POWER
-    spot.color = (1.0, 0.96, 0.9)
+    spot.energy = SCREEN_POWER if screen else SHADOW_POWER
+    spot.color = SCREEN_COLOUR if screen else (1.0, 0.96, 0.9)
     if screen:
         spot.spot_size = 2 * math.atan(hoop_inner(screen) / (aim.location - at).length)
         spot.spot_blend = 0.03
@@ -1662,7 +1672,7 @@ def main(said):
     houses(level)
     lamps(level)
     bollards(level)
-    visitors(level, close)
+    visitors(level, close, HOOPS_BOAT if facade == "hoops" else None)
     bridge(level, float(option(said, "--bridge-span", BRIDGE_SPAN)),
            float(option(said, "--bridge-height", BRIDGE_HEIGHT)))
     if many:
