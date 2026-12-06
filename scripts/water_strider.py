@@ -93,16 +93,15 @@ SWARM = (
 # middle, its front striders in under the arch; --detail looks at this one.
 SWARM_BEFORE_BRIDGE = 7.0
 DETAIL = 4
-# The canopy (--canopy): a lycra hexagon resting on the swarm's tops, LIFT
-# over them where it rests (clear of their rocking), falling DROOP beyond
-# them to its edges, reaching MARGIN past
-# the striders, its corners tied down to buoys; thin and translucent, so
-# THROUGH of the light below shines through it. A small boat passes the
+# The canopy (--canopy): a lycra hexagon stretched flat in a horizontal
+# hoop LIFT over the swarm's tops (clear of their rocking), reaching MARGIN
+# past the striders, the hoop standing on six legs on floats of its own;
+# the lycra thin and translucent, so THROUGH of the light below shines
+# through it. A small boat passes the
 # swarm along x = BOAT_LANE at BOAT_SPEED, its wake spreading at
 # WAKE_SPEED and rocking each strider ROCK either way, PITCH in each
 # swing, dying away in WAKE_DECAY, for CANOPY_SECONDS.
 LIFT = 0.12
-DROOP = 0.35
 MARGIN = 0.5
 THROUGH = 0.7
 BOAT_LANE = -7.0
@@ -885,37 +884,31 @@ def lycra(name, through):
 
 
 def canopy(level, cluster, spacing, half):
-    """A lycra hexagon spread over the swarm, resting on the striders' tops
-    and drooping between them and to its edges, which are drawn in between
-    its corners; each corner tied down to a small buoy."""
+    """A lycra hexagon stretched flat in a horizontal hoop over the swarm,
+    tied in by its corners, its edges drawn in between them; the hoop on
+    six legs standing on floats."""
     places = strider_places(cluster, spacing)
     radius = max((p - cluster).length for p in places) + half + MARGIN
-    rest = level + SWARM_HEIGHT + LIFT
-
-    def height(x, y):
-        nearest = min(math.hypot(x - p.x, y - p.y) for p in places)
-        beyond = max(0.0, nearest - 0.8 * half) / (radius - (max((p - cluster).length for p in places) + 0.8 * half))
-        return rest - DROOP * min(1.0, beyond) ** 2
-
-    corners = [cluster + Vector((radius * math.cos(math.radians(30 + 60 * k)),
-                                 radius * math.sin(math.radians(30 + 60 * k)), 0)) for k in range(6)]
+    middle = Vector((cluster.x, cluster.y, level + SWARM_HEIGHT + LIFT))
+    metal = material("Hoop", (0.6, 0.6, 0.62), metallic=0.9, roughness=0.35)
+    bpy.ops.mesh.primitive_torus_add(major_radius=radius, minor_radius=0.06, major_segments=128,
+                                     minor_segments=12, location=middle)
+    bpy.context.object.name = "Canopy hoop"
+    bpy.context.object.data.materials.append(metal)
+    tied = radius - 0.25
+    corners = [middle + Vector((tied * math.cos(math.radians(30 + 60 * k)),
+                                tied * math.sin(math.radians(30 + 60 * k)), 0)) for k in range(6)]
     rim = []
     for k in range(6):
         a, b = corners[k], corners[(k + 1) % 6]
-        inward = (cluster - (a + b) / 2).normalized() * SAG * (b - a).length
+        inward = (middle - (a + b) / 2).normalized() * SAG * (b - a).length
         for i in range(16):
             t = i / 16
             rim.append(a + (b - a) * t + inward * 4 * t * (1 - t))
     rings = 24
     bm = bmesh.new()
-    grid = []
-    for r in range(1, rings + 1):
-        row = []
-        for p in rim:
-            q = cluster + (p - cluster) * r / rings
-            row.append(bm.verts.new((q.x, q.y, height(q.x, q.y))))
-        grid.append(row)
-    hub = bm.verts.new((cluster.x, cluster.y, height(cluster.x, cluster.y)))
+    grid = [[bm.verts.new(middle + (p - middle) * r / rings) for p in rim] for r in range(1, rings + 1)]
+    hub = bm.verts.new(middle)
     n = len(rim)
     for i in range(n):
         bm.faces.new((hub, grid[0][i], grid[0][(i + 1) % n]))
@@ -927,18 +920,16 @@ def canopy(level, cluster, spacing, half):
     for light in bpy.data.lights:
         if light.name.startswith("Uplight"):
             light.shadow_soft_size = LED
-    sheet = mesh_object("Canopy", bm, lycra("Canopy lycra", THROUGH))
-    for f in sheet.data.polygons:
-        f.use_smooth = True
-    line = material("Tie line", (0.8, 0.8, 0.78), roughness=0.6)
-    buoy = material("Buoy", (0.75, 0.75, 0.72), roughness=0.4)
+    mesh_object("Canopy", bm, lycra("Canopy lycra", THROUGH))
+    afloat = material("Canopy float", (0.05, 0.05, 0.055), roughness=0.5)
     for c in corners:
-        top = Vector((c.x, c.y, height(c.x, c.y)))
-        out = c + (c - cluster).normalized() * 0.8
-        tube_between("Canopy tie", top, Vector((out.x, out.y, level + 0.1)), 0.008, line)
-        bpy.ops.mesh.primitive_uv_sphere_add(radius=0.18, location=(out.x, out.y, level + 0.05))
-        bpy.context.object.name = "Canopy buoy"
-        bpy.context.object.data.materials.append(buoy)
+        ring = middle + (c - middle).normalized() * radius
+        tube_between("Canopy tie", c, ring, 0.012, metal)
+        foot = Vector((ring.x, ring.y, level + 0.1))
+        tube_between("Canopy leg", ring, foot, 0.03, metal)
+        bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.3, depth=0.35, location=(foot.x, foot.y, level))
+        bpy.context.object.name = "Canopy float"
+        bpy.context.object.data.materials.append(afloat)
     return radius
 
 
