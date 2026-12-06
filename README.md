@@ -98,7 +98,8 @@ Shadow Strider (`scripts/water_strider.py`), the strider throwing its shadow on 
 facade across the canal: `nemo` (curved copper wall), `museum` (flat light stone),
 `scrim` (a screen on the quay), `hoop` (where no building will do: a lycra
 hexagon in a 10 m hoop on the quay edge, the light narrowed to it so none
-spills onto passers-by or windows), or `all`:
+spills onto passers-by or windows), `hoops` (two such screens side by side, a
+hexagon and a diamond, each with its own light), or `all`:
 
     Blender -b --python scripts/water_strider.py -- --shadow all [--final]           # shadow-strider-<facade>.png
     Blender -b --python scripts/water_strider.py -- --shadow museum --movie [--final] # shadow-strider-museum-sweep.mp4, 10 s

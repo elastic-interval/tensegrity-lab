@@ -22,9 +22,10 @@ builds the scene. The still is seen from a boat along the canal toward the
 bridge; the movie flies once around.
 
 For the Amsterdam Light Festival 2027 (renders/alf-2027/, see README.md):
---shadow nemo|museum|scrim|hoop|all throws the strider's shadow from a light
-on a pontoon onto a facade across the canal (hoop: where there is none, a
-lycra hexagon in a hoop on the quay edge, the light narrowed to it), and with --movie sweeps the light
+--shadow nemo|museum|scrim|hoop|hoops|all throws the strider's shadow from a
+light on a pontoon onto a facade across the canal (hoop: where there is
+none, a lycra hexagon in a hoop on the quay edge, the light narrowed to it;
+hoops: two unlike screens side by side, each with its own light), and with --movie sweeps the light
 for 10 s; --schematic (with --swarm, for the small one and the swarm's
 layout) draws it side and top on white with its dimensions and prints its
 census; --view NAME|all sees the swarm beside the quay from one of VIEWS,
@@ -107,17 +108,25 @@ SHADOW_EYE = (-5.0, -17.0, 1.7)
 SWEEP = 3.0
 SWEEP_SECONDS = 10
 SWEEP_PREVIEW_STEP = 3
-# Where no building will do (--shadow hoop): a hoop HOOP_RADIUS round
-# standing on the east quay's edge, HOOP_LIFT clear of it, a lycra hexagon
-# tied into it by its corners, its edges drawn in by SAG of their length;
-# the light lower and further back, at HOOP_LIGHT, clear of the moored
-# boat; the hoop where the strider's shadow falls, turned to face the light,
-# whose beam is narrowed to the circle within the hexagon.
-HOOP_RADIUS = 5.0
+# Where no building will do (--shadow hoop, hoops): hoops standing on the
+# east quay's edge, HOOP_LIFT clear of it, a lycra polygon tied into each
+# by its corners, its edges drawn in by SAG of their length. Each is lit by
+# its own light, lower and further back than the others, at HOOP_LIGHT and
+# its own way along the canal, clear of the moored boat; each hoop stands
+# where the strider's shadow falls, turned to face its light, whose beam is
+# narrowed to the circle within the polygon. A screen is its hoop's
+# radius, its lycra's corners and its light's way along.
 HOOP_AT = CANAL + 0.6
 HOOP_LIFT = 0.3
-HOOP_LIGHT = (-10.5, -5.0, 0.3)
+HOOP_LIGHT = (-10.5, 0.3)
 SAG = 0.1
+SCREENS = {
+    "hoop": ((5.0, 6, -5.0),),
+    "hoops": ((4.0, 6, -5.0), (3.5, 4, -12.0)),
+}
+# Two screens are seen from across the canal, beside them, the strider to
+# one side of them and the lights behind.
+HOOPS_EYE = (-9.0, 11.0, 1.7)
 
 
 def arguments():
@@ -1067,42 +1076,44 @@ def scrim(level):
         box("Scrim beam", (x - 0.15, y0 - 0.15, z0 + z - 0.15), (x + 0.15, y1 + 0.15, z0 + z + 0.15), truss)
 
 
-def hoop_light(level, centre):
-    return Vector((HOOP_LIGHT[0], centre.y + HOOP_LIGHT[1], level + HOOP_LIGHT[2]))
+def hoop_light(level, centre, screen):
+    return Vector((HOOP_LIGHT[0], centre.y + screen[2], level + HOOP_LIGHT[1]))
 
 
-def hoop_centre(level, centre):
-    light = hoop_light(level, centre)
+def hoop_centre(level, centre, screen):
+    light = hoop_light(level, centre, screen)
     along = light.y + (centre.y - light.y) * (HOOP_AT - light.x) / (centre.x - light.x)
-    return Vector((HOOP_AT, along, level + QUAY_HEIGHT + HOOP_LIFT + HOOP_RADIUS))
+    return Vector((HOOP_AT, along, level + QUAY_HEIGHT + HOOP_LIFT + screen[0]))
 
 
-def hoop_inner():
+def hoop_inner(screen):
     """How far the lycra reaches from the middle where it reaches least:
     half-way along an edge, drawn in."""
-    tied = HOOP_RADIUS - 0.25
-    return tied * math.cos(math.radians(30)) - SAG * tied
+    radius, corners, _ = screen
+    tied = radius - 0.25
+    return tied * math.cos(math.pi / corners) - SAG * 2 * tied * math.sin(math.pi / corners)
 
 
-def hoop(level, centre):
-    """A big aluminium hoop on the quay's edge facing the canal, braced back
-    to the street and clamped over the quay wall, a white lycra hexagon
-    stretched in it from six corner ties."""
-    middle = hoop_centre(level, centre)
-    facing = hoop_light(level, centre) - middle
+def hoop(level, centre, screen):
+    """A big aluminium hoop on the quay's edge facing its light, braced back
+    to the street and clamped over the quay wall, a white lycra polygon
+    stretched in it from its corner ties."""
+    radius, sides, _ = screen
+    middle = hoop_centre(level, centre, screen)
+    facing = hoop_light(level, centre, screen) - middle
     facing.z = 0
     facing.normalize()
     across = Vector((-facing.y, facing.x, 0))
-    clear_east(level, middle.y - HOOP_RADIUS, middle.y + HOOP_RADIUS, houses_too=False)
+    clear_east(level, middle.y - radius, middle.y + radius, houses_too=False)
     metal = material("Hoop", (0.6, 0.6, 0.62), metallic=0.9, roughness=0.35)
-    bpy.ops.mesh.primitive_torus_add(major_radius=HOOP_RADIUS, minor_radius=0.08, major_segments=96,
+    bpy.ops.mesh.primitive_torus_add(major_radius=radius, minor_radius=0.08, major_segments=96,
                                      minor_segments=12, location=middle)
     ring = bpy.context.object
     ring.name = "Hoop"
     ring.rotation_euler = facing.to_track_quat('Z', 'Y').to_euler()
     ring.data.materials.append(metal)
 
-    def on_ring(angle, r=HOOP_RADIUS):
+    def on_ring(angle, r=radius):
         return middle + across * r * math.cos(angle) + Vector((0, 0, r * math.sin(angle)))
 
     z0 = level + QUAY_HEIGHT
@@ -1114,13 +1125,13 @@ def hoop(level, centre):
         tube_between("Hoop brace", brace, back, 0.05, metal)
         box("Brace foot", (back.x - 0.5, back.y - 0.4, z0), (back.x + 0.5, back.y + 0.4, z0 + 0.15), metal)
         box("Quay clamp", (CANAL - 0.08, foot.y - 0.3, z0 - 0.6), (foot.x + 0.4, foot.y + 0.3, z0 + 0.1), metal)
-    tie_at = HOOP_RADIUS - 0.25
-    corners = [on_ring(math.radians(90 + 60 * k), tie_at) for k in range(6)]
+    tie_at = radius - 0.25
+    corners = [on_ring(math.radians(90 + 360 * k / sides), tie_at) for k in range(sides)]
     bm = bmesh.new()
     edge = []
     steps = 16
-    for k in range(6):
-        a, b = corners[k], corners[(k + 1) % 6]
+    for k in range(sides):
+        a, b = corners[k], corners[(k + 1) % sides]
         inward = (middle - (a + b) / 2).normalized() * SAG * (b - a).length
         for i in range(steps):
             t = i / steps
@@ -1142,7 +1153,7 @@ def hoop(level, centre):
     for f in sheet.data.polygons:
         f.use_smooth = True
     for c in corners:
-        tube_between("Corner tie", c, middle + (c - middle).normalized() * HOOP_RADIUS, 0.012, metal)
+        tube_between("Corner tie", c, middle + (c - middle).normalized() * radius, 0.012, metal)
 
 
 def tube_between(name, a, b, radius, mat):
@@ -1155,24 +1166,29 @@ def tube_between(name, a, b, radius, mat):
     return o
 
 
-FACADES = {"nemo": nemo, "museum": museum, "scrim": scrim, "hoop": hoop}
+def hoops(level, centre, facade):
+    for screen in SCREENS[facade]:
+        hoop(level, centre, screen)
+
+
+FACADES = {"nemo": nemo, "museum": museum, "scrim": scrim, "hoop": hoops, "hoops": hoops}
 
 
 def facade_plane(facade):
-    return {"scrim": CANAL + 3.0, "hoop": HOOP_AT}.get(facade, FACADE_AT)
+    return CANAL + 3.0 if facade == "scrim" else HOOP_AT if facade in SCREENS else FACADE_AT
 
 
-def shadow_light(scene, level, centre, top, facade, frames, sweep):
+def shadow_light(scene, level, centre, top, facade, frames, sweep, screen=None):
     """A hard theatre light on a small pontoon on the west side of the
     canal, low over the water, throwing the strider's shadow large across
     the canal onto the facade. Sweeping, it rides along the pontoon and
     back, so the shadow walks along the wall."""
-    at = hoop_light(level, centre) if facade == "hoop" else \
+    at = hoop_light(level, centre, screen) if screen else \
         Vector((SHADOW_LIGHT[0], centre.y + SHADOW_LIGHT[1], level + SHADOW_LIGHT[2]))
     middle = Vector((centre.x, centre.y, level + (top - level) * 0.45))
     reach = (facade_plane(facade) - at.x) / (middle.x - at.x)
     aim = bpy.data.objects.new("Shadow aim", None)
-    aim.location = hoop_centre(level, centre) if facade == "hoop" else at + (middle - at) * reach
+    aim.location = hoop_centre(level, centre, screen) if screen else at + (middle - at) * reach
     scene.collection.objects.link(aim)
     dark = material("Fixture", (0.02, 0.02, 0.022), metallic=0.6, roughness=0.4)
     rig = bpy.data.objects.new("Shadow rig", None)
@@ -1184,8 +1200,8 @@ def shadow_light(scene, level, centre, top, facade, frames, sweep):
     spot = bpy.data.lights.new("Shadow light", 'SPOT')
     spot.energy = SHADOW_POWER
     spot.color = (1.0, 0.96, 0.9)
-    if facade == "hoop":
-        spot.spot_size = 2 * math.atan(hoop_inner() / (aim.location - at).length)
+    if screen:
+        spot.spot_size = 2 * math.atan(hoop_inner(screen) / (aim.location - at).length)
         spot.spot_blend = 0.03
     else:
         spot.spot_size = math.radians(55)
@@ -1216,17 +1232,17 @@ def shadow_light(scene, level, centre, top, facade, frames, sweep):
     return at, aim.location
 
 
-def shadow_camera(scene, level, light, wall, centre):
+def shadow_camera(scene, level, light, wall, centre, eye=SHADOW_EYE):
     """From a boat further down the canal, the strider on the water before
     the facade and its shadow on it, the light off to the left."""
     data = bpy.data.cameras.new("Shadow camera")
     data.lens = 20
     data.dof.use_dof = True
-    data.dof.focus_distance = (Vector(SHADOW_EYE) + Vector((0, centre.y, level)) - centre).length
+    data.dof.focus_distance = (Vector(eye) + Vector((0, centre.y, level)) - centre).length
     data.dof.aperture_fstop = 8
     cam = bpy.data.objects.new("Shadow camera", data)
     scene.collection.objects.link(cam)
-    cam.location = Vector(SHADOW_EYE) + Vector((0, centre.y, level))
+    cam.location = Vector(eye) + Vector((0, centre.y, level))
     look = centre.lerp(Vector((wall.x, wall.y, wall.z)), 0.45)
     look.z = level + 5.0
     cam.rotation_euler = (look - cam.location).to_track_quat('-Z', 'Y').to_euler()
@@ -1658,10 +1674,12 @@ def main(said):
         underwater_lights(level, under, top)
         height, distance, eye, aside, drop = top - level, 12.5, 1.6, 0.3, 0.0
     if facade:
-        FACADES[facade](level, centre) if facade == "hoop" else FACADES[facade](level)
+        FACADES[facade](level, centre, facade) if facade in SCREENS else FACADES[facade](level)
         sweep = "--movie" in said
         frames = FPS * SWEEP_SECONDS if sweep else frames
-        light, wall = shadow_light(scene, level, centre, top, facade, frames, sweep)
+        lit = [shadow_light(scene, level, centre, top, facade, frames, sweep, screen)
+               for screen in SCREENS.get(facade, (None,))]
+        light, wall = lit[0][0], sum((w for _, w in lit), Vector()) / len(lit)
     orbit = orbit_camera(scene, centre, height, frames)
     cover = cover_camera(scene, centre, height, distance, eye, aside, drop)
     city_night(scene)
@@ -1670,7 +1688,8 @@ def main(said):
     name = "WaterStriders" if many else "WaterStrider"
     scene.camera = close_camera(scene, cluster, level, spacing) if close else cover
     if facade:
-        scene.camera = shadow_camera(scene, level, light, wall, centre)
+        scene.camera = shadow_camera(scene, level, light, wall, centre,
+                                     HOOPS_EYE if facade == "hoops" else SHADOW_EYE)
         name = f"ShadowStrider-{facade}"
     elif by_bridge:
         scene.camera = swarm_bridge_camera(scene, level, cluster, spacing)
