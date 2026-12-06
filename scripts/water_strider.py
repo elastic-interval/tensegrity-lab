@@ -30,7 +30,10 @@ for 10 s; --schematic (with --swarm, for the small one and the swarm's
 layout) draws it side and top on white with its dimensions and prints its
 census; --view NAME|all sees the swarm beside the quay from one of VIEWS,
 people, posts and a boat near it for scale; --bridge floats the swarm into the bridge's arch (--bridge-span,
---bridge-height); --detail looks closely at one small strider. These are
+--bridge-height); --detail looks closely at one small strider; --canopy
+cover|street|movie|all spreads a lycra hexagon over the swarm, lit from
+below by the striders' own lights, a passing boat's wake rocking them so
+the light and shadows on it move. These are
 quick previews unless --final.
 """
 
@@ -90,6 +93,29 @@ SWARM = (
 # middle, its front striders in under the arch; --detail looks at this one.
 SWARM_BEFORE_BRIDGE = 7.0
 DETAIL = 4
+# The canopy (--canopy): a lycra hexagon resting on the swarm's tops, LIFT
+# over them where it rests (clear of their rocking), falling DROOP beyond
+# them to its edges, reaching MARGIN past
+# the striders, its corners tied down to buoys; thin and translucent, so
+# THROUGH of the light below shines through it. A small boat passes the
+# swarm along x = BOAT_LANE at BOAT_SPEED, its wake spreading at
+# WAKE_SPEED and rocking each strider ROCK either way, PITCH in each
+# swing, dying away in WAKE_DECAY, for CANOPY_SECONDS.
+LIFT = 0.12
+DROOP = 0.35
+MARGIN = 0.5
+THROUGH = 0.7
+BOAT_LANE = -7.0
+BOAT_FROM = -14.0
+BOAT_SPEED = 1.8
+WAKE_SPEED = 1.2
+ROCK = math.radians(6)
+PITCH = 1.6
+WAKE_DECAY = 2.5
+CANOPY_SECONDS = 12
+# Under a canopy each strider's light is a small LED, so its struts' shadows
+# are sharp on the lycra.
+LED = 0.02
 
 # Shadow Strider (--shadow): a facade along the east quay from FACADE_FROM to
 # FACADE_TO, its front FACADE_AT, or a scrim SCRIM_HEIGHT high on the quay;
@@ -839,6 +865,130 @@ def swarm(collection, objects, centre, level, top, reach, close, along=None):
     return spacing, centre
 
 
+def strider_places(cluster, spacing):
+    return [Vector((cluster.x + u * spacing, cluster.y + v * spacing, cluster.z)) for u, v, _ in SWARM]
+
+
+def lycra(name, through):
+    """Thin white stretch fabric: `through` of the light falling on it
+    shines out of its other side."""
+    m = material(name, (0.85, 0.85, 0.85), roughness=0.9, **{"Sheen Weight": 0.3})
+    nodes, links = m.node_tree.nodes, m.node_tree.links
+    back = nodes.new("ShaderNodeBsdfTranslucent")
+    back.inputs["Color"].default_value = (0.9, 0.9, 0.9, 1)
+    mix = nodes.new("ShaderNodeMixShader")
+    mix.inputs["Fac"].default_value = through
+    links.new(nodes["Principled BSDF"].outputs["BSDF"], mix.inputs[1])
+    links.new(back.outputs["BSDF"], mix.inputs[2])
+    links.new(mix.outputs["Shader"], nodes["Material Output"].inputs["Surface"])
+    return m
+
+
+def canopy(level, cluster, spacing, half):
+    """A lycra hexagon spread over the swarm, resting on the striders' tops
+    and drooping between them and to its edges, which are drawn in between
+    its corners; each corner tied down to a small buoy."""
+    places = strider_places(cluster, spacing)
+    radius = max((p - cluster).length for p in places) + half + MARGIN
+    rest = level + SWARM_HEIGHT + LIFT
+
+    def height(x, y):
+        nearest = min(math.hypot(x - p.x, y - p.y) for p in places)
+        beyond = max(0.0, nearest - 0.8 * half) / (radius - (max((p - cluster).length for p in places) + 0.8 * half))
+        return rest - DROOP * min(1.0, beyond) ** 2
+
+    corners = [cluster + Vector((radius * math.cos(math.radians(30 + 60 * k)),
+                                 radius * math.sin(math.radians(30 + 60 * k)), 0)) for k in range(6)]
+    rim = []
+    for k in range(6):
+        a, b = corners[k], corners[(k + 1) % 6]
+        inward = (cluster - (a + b) / 2).normalized() * SAG * (b - a).length
+        for i in range(16):
+            t = i / 16
+            rim.append(a + (b - a) * t + inward * 4 * t * (1 - t))
+    rings = 24
+    bm = bmesh.new()
+    grid = []
+    for r in range(1, rings + 1):
+        row = []
+        for p in rim:
+            q = cluster + (p - cluster) * r / rings
+            row.append(bm.verts.new((q.x, q.y, height(q.x, q.y))))
+        grid.append(row)
+    hub = bm.verts.new((cluster.x, cluster.y, height(cluster.x, cluster.y)))
+    n = len(rim)
+    for i in range(n):
+        bm.faces.new((hub, grid[0][i], grid[0][(i + 1) % n]))
+    for r in range(rings - 1):
+        for i in range(n):
+            j = (i + 1) % n
+            bm.faces.new((grid[r][i], grid[r + 1][i], grid[r + 1][j], grid[r][j]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    for light in bpy.data.lights:
+        if light.name.startswith("Uplight"):
+            light.shadow_soft_size = LED
+    sheet = mesh_object("Canopy", bm, lycra("Canopy lycra", THROUGH))
+    for f in sheet.data.polygons:
+        f.use_smooth = True
+    line = material("Tie line", (0.8, 0.8, 0.78), roughness=0.6)
+    buoy = material("Buoy", (0.75, 0.75, 0.72), roughness=0.4)
+    for c in corners:
+        top = Vector((c.x, c.y, height(c.x, c.y)))
+        out = c + (c - cluster).normalized() * 0.8
+        tube_between("Canopy tie", top, Vector((out.x, out.y, level + 0.1)), 0.008, line)
+        bpy.ops.mesh.primitive_uv_sphere_add(radius=0.18, location=(out.x, out.y, level + 0.05))
+        bpy.context.object.name = "Canopy buoy"
+        bpy.context.object.data.materials.append(buoy)
+    return radius
+
+
+def wake(cluster, spacing):
+    """A boat passing along BOAT_LANE: as its wake reaches each strider, the
+    strider rolls and heaves with it, then settles."""
+    for i, p in enumerate(strider_places(cluster, spacing)):
+        one = bpy.data.objects[f"Strider {i + 1}"]
+        passing = (p.y - BOAT_FROM) / BOAT_SPEED + abs(p.x - BOAT_LANE) / WAKE_SPEED
+        at, decay, turn = 1 + passing * FPS, WAKE_DECAY * FPS, 2 * math.pi / (PITCH * FPS)
+        swell = f"exp(-pow((frame-{at:.1f})/{decay:.1f},2))*sin((frame-{at:.1f})*{turn:.5f})"
+        for index, share in ((1, 1.0), (0, 0.35)):
+            d = one.animation_data.drivers.find("rotation_euler", index=index).driver
+            d.expression += f"+{ROCK * share:.4f}*{swell}"
+        d = one.animation_data.drivers.find("location", index=2).driver
+        d.expression += f"+0.04*{swell}"
+
+
+def sail(level):
+    """The small boat with its people and lamp, moving along BOAT_LANE."""
+    hull = bpy.data.objects["Sloep"].location
+    keel = bpy.data.objects.new("Passing boat", None)
+    keel.location = (hull.x, hull.y, 0)
+    bpy.context.scene.collection.objects.link(keel)
+    for o in list(bpy.data.objects):
+        lamp = o.type == 'MESH' and o.data.materials and o.data.materials[0].name.startswith("Boat lamp")
+        if o.name.startswith(("Sloep", "Boater", "Boat lamp")) or lamp:
+            o.parent = keel
+            o.location -= keel.location
+    keel.keyframe_insert("location", index=1, frame=1)
+    keel.location.y += BOAT_SPEED * CANOPY_SECONDS
+    keel.keyframe_insert("location", index=1, frame=CANOPY_SECONDS * FPS)
+    for key in keel.animation_data.action.fcurves[0].keyframe_points:
+        key.interpolation = 'LINEAR'
+
+
+# Views of the swarm under its canopy, from the cluster's middle `c`, the
+# striders' spacing `s` and the water level `w`.
+CANOPY_VIEWS = {
+    # From high on the west quay's houses: the canopy glowing over the swarm.
+    "cover": lambda c, s, w: ((c.x - 3.4 * s, c.y - 4.6 * s, w + 10.0), Vector((c.x + 0.3 * s, c.y + 0.4 * s, w + 0.6)), 24),
+    # A passer-by on the west quay looking across at it and the far quay,
+    # before the boat comes by.
+    "street": lambda c, s, w: ((-CANAL - 1.0, c.y - 1.8 * s, w + QUAY_HEIGHT + 1.65),
+                               Vector((c.x + 0.4 * s, c.y + 0.4 * s, w + 1.4)), 28),
+    # From a window over the east quay as the boat goes by on the far side.
+    "movie": lambda c, s, w: ((c.x + 1.2 * s, c.y - 4.4 * s, w + 6.0), Vector((c.x - 0.7 * s, c.y + 0.3 * s, w + 0.6)), 26),
+}
+
+
 def bollards(level):
     """Amsterdammertjes: dark red-brown posts about 0.9 m tall, a pace
     apart along both quay edges."""
@@ -1150,16 +1300,7 @@ def hoop(level, centre, screen):
     for i in range(len(edge)):
         bm.faces.new((hub, edge[i], edge[(i + 1) % len(edge)]))
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    lycra = material("Lycra", (0.85, 0.85, 0.85), roughness=0.9, **{"Sheen Weight": 0.3})
-    nodes, links = lycra.node_tree.nodes, lycra.node_tree.links
-    through = nodes.new("ShaderNodeBsdfTranslucent")
-    through.inputs["Color"].default_value = (0.85, 0.85, 0.85, 1)
-    mix = nodes.new("ShaderNodeMixShader")
-    mix.inputs["Fac"].default_value = 0.3
-    links.new(nodes["Principled BSDF"].outputs["BSDF"], mix.inputs[1])
-    links.new(through.outputs["BSDF"], mix.inputs[2])
-    links.new(mix.outputs["Shader"], nodes["Material Output"].inputs["Surface"])
-    sheet = mesh_object("Lycra", bm, lycra)
+    sheet = mesh_object("Lycra", bm, lycra("Lycra", 0.3))
     for f in sheet.data.polygons:
         f.use_smooth = True
     for c in corners:
@@ -1633,10 +1774,11 @@ def main(said):
     schematic = "--schematic" in said
     alf = facade or by_bridge or detail or schematic
     view = option(said, "--view", None)
-    alf = alf or view
+    covered = option(said, "--canopy", None)
+    alf = alf or view or covered
     preview = "--preview" in said or (alf and not final)
     close = "--close" in said or bool(view)
-    many = "--swarm" in said or close or by_bridge or detail
+    many = "--swarm" in said or close or by_bridge or detail or bool(covered)
     scene = empty_scene()
     frames = scene.frame_end
     collection, members = import_water_strider()
@@ -1672,13 +1814,18 @@ def main(said):
     houses(level)
     lamps(level)
     bollards(level)
-    visitors(level, close, HOOPS_BOAT if facade == "hoops" else None)
+    visitors(level, close, HOOPS_BOAT if facade == "hoops" else
+             (BOAT_LANE, BOAT_FROM) if covered else None)
     bridge(level, float(option(said, "--bridge-span", BRIDGE_SPAN)),
            float(option(said, "--bridge-height", BRIDGE_HEIGHT)))
     if many:
         along = BRIDGE_AT - SWARM_BEFORE_BRIDGE if by_bridge else None
         spacing, cluster = swarm(collection, [strider, upright] + made, centre, level, top, reach, close, along)
         height, distance, eye, aside, drop = SWARM_HEIGHT, 4.0 * spacing, 3.4, 0.1, 0.14
+        if covered:
+            canopy(level, cluster, spacing, reach * SWARM_HEIGHT / (top - level))
+            wake(cluster, spacing)
+            sail(level)
     else:
         bob(strider)
         underwater_lights(level, under, top)
@@ -1709,6 +1856,17 @@ def main(said):
         name = "WaterStriders-detail"
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(FOLDER, f"{name}.blend"))
     suffix = "-preview" if preview else ""
+    if covered:
+        for seen in CANOPY_VIEWS if covered == "all" else [covered]:
+            at, look, lens = CANOPY_VIEWS[seen](cluster, spacing, level)
+            scene.camera = aimed(scene, f"Canopy {seen}", Vector(at), look, lens)
+            if seen == "movie":
+                sweep_movie(scene, preview, os.path.join(ALF, f"swarm-canopy-movie{suffix}.mp4"), CANOPY_SECONDS * FPS)
+                continue
+            scene.frame_set(1 + int(CANOPY_SECONDS * FPS * (0.55 if seen == "cover" else 0.0)))
+            scene.render.filepath = os.path.join(ALF, f"swarm-canopy-{seen}{suffix}.png")
+            bpy.ops.render.render(write_still=True)
+        return
     if view:
         for seen in VIEWS if view == "all" else [view]:
             at, look, lens, fstop = VIEWS[seen](cluster, spacing, level)
