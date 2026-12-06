@@ -26,7 +26,8 @@ For the Amsterdam Light Festival 2027 (renders/alf-2027/, see README.md):
 a pontoon onto a facade across the canal, and with --movie sweeps the light
 for 10 s; --schematic (with --swarm, for the small one and the swarm's
 layout) draws it side and top on white with its dimensions and prints its
-census; --bridge floats the swarm into the bridge's arch (--bridge-span,
+census; --view NAME|all sees the swarm beside the quay from one of VIEWS,
+people, posts and a boat near it for scale; --bridge floats the swarm into the bridge's arch (--bridge-span,
 --bridge-height); --detail looks closely at one small strider. These are
 quick previews unless --final.
 """
@@ -1143,6 +1144,51 @@ def swarm_bridge_camera(scene, level, cluster, spacing):
     return cam
 
 
+def aimed(scene, name, at, look, lens, fstop=None):
+    data = bpy.data.cameras.new(name)
+    data.lens = lens
+    if fstop:
+        data.dof.use_dof = True
+        data.dof.aperture_fstop = fstop
+        data.dof.focus_distance = (look - at).length
+    cam = bpy.data.objects.new(name, data)
+    scene.collection.objects.link(cam)
+    cam.location = at
+    cam.rotation_euler = (look - at).to_track_quat('-Z', 'Y').to_euler()
+    return cam
+
+
+# Views of the swarm floating beside the east quay (--view), each placed
+# from the cluster's middle `c`, the striders' spacing `s` and the water
+# level `w`, so that people, posts or a boat stand near them for scale.
+VIEWS = {
+    # Standing at the quay's edge among the onlookers, looking down at the
+    # striders floating just below.
+    "quay": lambda c, s, w: ((CANAL + 0.8, c.y - 1.7 * s, w + QUAY_HEIGHT + 1.65),
+                             Vector((c.x + 0.3 * s, c.y + 0.2 * s, w + 0.5)), 24, 8),
+    # From a boat across the canal, level with them: the striders against
+    # the quay wall, the people on it a head taller.
+    "across": lambda c, s, w: ((c.x - 3.2 * s, c.y - 0.6 * s, w + 1.2),
+                               Vector((c.x + 0.4 * s, c.y + 0.1 * s, w + 1.3)), 32, 8),
+    # From the next bridge's railing, looking down on the whole cluster,
+    # the quay and its people beside it.
+    "above": lambda c, s, w: ((c.x - 1.6 * s, c.y - 3.4 * s, w + 5.5),
+                              Vector((c.x + 0.4 * s, c.y + 0.2 * s, w + 0.3)), 26, None),
+    # From a boat drifting past at the striders' feet, looking up through
+    # them at the houses.
+    "among": lambda c, s, w: ((c.x - 1.3 * s, c.y - 1.6 * s, w + 0.55),
+                              Vector((c.x + 0.6 * s, c.y + 0.4 * s, w + 1.9)), 18, 5.6),
+    # Right beside the nearest one, at a standing person's eye, its float
+    # and light at the bottom of the frame, the others and the quay behind.
+    "beside": lambda c, s, w: ((c.x - 0.2 * s, c.y - 1.9 * s, w + 1.7),
+                               Vector((c.x + 0.4 * s, c.y + 0.1 * s, w + 0.7)), 20, 4),
+    # Along the canal, the small boat with its people beside them and the
+    # bridge's lights behind.
+    "boat": lambda c, s, w: ((c.x - 1.4 * s, c.y - 3.0 * s, w + 1.1),
+                             Vector((c.x + 0.1 * s, c.y + 1.5 * s, w + 1.0)), 28, 8),
+}
+
+
 def detail_camera(scene, level, cluster, spacing):
     """Low over the water a few paces from the swarm's nearest strider, its
     float and the light under it in view, the others behind."""
@@ -1455,8 +1501,10 @@ def main(said):
     detail = "--detail" in said
     schematic = "--schematic" in said
     alf = facade or by_bridge or detail or schematic
+    view = option(said, "--view", None)
+    alf = alf or view
     preview = "--preview" in said or (alf and not final)
-    close = "--close" in said
+    close = "--close" in said or bool(view)
     many = "--swarm" in said or close or by_bridge or detail
     scene = empty_scene()
     frames = scene.frame_end
@@ -1527,6 +1575,14 @@ def main(said):
         name = "WaterStriders-detail"
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(FOLDER, f"{name}.blend"))
     suffix = "-preview" if preview else ""
+    if view:
+        for seen in VIEWS if view == "all" else [view]:
+            at, look, lens, fstop = VIEWS[seen](cluster, spacing, level)
+            scene.camera = aimed(scene, f"View {seen}", Vector(at), look, lens, fstop)
+            scene.frame_set(1)
+            scene.render.filepath = os.path.join(ALF, f"swarm-{seen}{suffix}.png")
+            bpy.ops.render.render(write_still=True)
+        return
     if alf:
         if "--movie" in said and facade:
             sweep_movie(scene, preview, os.path.join(ALF, f"shadow-strider-{facade}-sweep{suffix}.mp4"), frames)

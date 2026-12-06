@@ -109,6 +109,7 @@ Swarm of Water Striders:
     Blender -b --python scripts/water_strider.py -- --bridge [--bridge-span 14 --bridge-height 3] [--final]  # swarm-bridge.png
     Blender -b --python scripts/water_strider.py -- --swarm --schematic   # swarm-schematic-strider.png, swarm-schematic-layout.png
     Blender -b --python scripts/water_strider.py -- --detail [--final]    # swarm-strider-detail.png
+    Blender -b --python scripts/water_strider.py -- --view all [--final]  # swarm-quay, -across, -above, -among, -beside, -boat .png (or --view quay …)
 
 `--bridge-span` is the arch's width at the water and `--bridge-height` its clearance at the crown, in metres.
 
