@@ -140,10 +140,53 @@ FEED_PITCH = 1.35
 FEED_JITTER = 0.15
 FEED_APART = 1.22
 FLOCKING = 0.35
-EYES_BEFORE_BRIDGE = 9.0
+EYES_BEFORE_BRIDGE = 11.5
+# Small white LEDs at the eyed striders' feet, each shielded in a short
+# dark tube like a flashlight, shining up the leg at the torso, as on Open
+# Claw as built: how strong, how wide, and how high on the strider (of
+# its height) they aim.
+FOOT_POWER = 80
+FOOT_BEAM = math.radians(28)
+FOOT_COLOUR = (1.0, 0.93, 0.85)
+FOOT_AIM = 0.6
 EYES_MURK = 0.3
 EYES_FILM = 30.0
 EYES_WAVES = 0.04
+# The eyed swarm's loop (--eyes loop): its length, and how long its end
+# is faded into its start so the water, which never repeats, seems to.
+LOOP_SECONDS = 10
+LOOP_BLEND = 2
+LOOP_VIEW = "bridge"
+# How much the canal's own lights, its street lamps, bridge bulbs,
+# windows and sky, are turned down (and the moon put out, its glint
+# a hard white patch among the pools) around the eyed swarm.
+EYES_DIM = 0.35
+# Amsterdam in winter, around the eyed swarm: bare elms along both quays,
+# houseboats moored, the streets wet, low cloud glowing with the city's
+# light and the faintest mist (how thick, per metre).
+ELM_SPACING = 9.0
+ELM_FROM_EDGE = 2.2
+MIST = 0.004
+# The soft light on the house fronts from the street before them, its
+# lamps and windows: each wash a broad panel along a row, facing it, this
+# strong per metre of row.
+FACADE_WASH = 25.0
+# The windows' light around the eyed swarm, beyond the canal's dimming:
+# rooms seen from the street are lit low.
+EYES_WINDOWS = 0.4
+# Real canal-house fronts from photos (scripts/facades.py makes them), in
+# order along each quay from `PHOTO_FROM` towards the bridge and past it
+# (each photo on each quay once, far from where it stands on the other), each at
+# `PHOTO_PPM` pixels a metre; with their front height, to the eaves, so a
+# dark backing fills what the straightening left empty below it.
+PHOTO_FROM = 6.0
+PHOTO_PPM = 60.0
+PHOTO_ROWS = {
+    "West": (("prinsengracht-533", 12.6), ("prinsengracht-422", 16.6), ("prinsengracht-384", 10.2),
+             ("prinsengracht-611", 14.0), ("prinsengracht-408", 13.0)),
+    "East": (("prinsengracht-420", 13.2), ("prinsengracht-611", 14.0), ("prinsengracht-408", 13.0),
+             ("prinsengracht-533", 12.6), ("prinsengracht-422", 16.6)),
+}
 
 # Shadow Strider (--shadow): a facade along the east quay from FACADE_FROM to
 # FACADE_TO, its front FACADE_AT, or a scrim SCRIM_HEIGHT high on the quay;
@@ -314,13 +357,16 @@ def floats(strider, under):
     return made
 
 
-def bob(thing, rest=0.0, phase=0.0):
-    """A slow heave and a little roll, as a float rides a still canal."""
+def bob(thing, rest=0.0, phase=0.0, loop=None):
+    """A slow heave and a little roll, as a float rides a still canal;
+    with a `loop`, each swing a whole number of times in it."""
+    def period(seconds):
+        return loop / max(1, round(loop / seconds)) if loop else seconds
     d = thing.driver_add("location", 2).driver
-    d.expression = f"{rest:.4f}+{BOB}*sin(frame*{2 * math.pi / (BOB_SECONDS * FPS):.5f}+{phase:.3f})"
+    d.expression = f"{rest:.4f}+{BOB}*sin(frame*{2 * math.pi / (period(BOB_SECONDS) * FPS):.5f}+{phase:.3f})"
     for index, (amount, seconds) in enumerate(((0.004, 6.1), (0.003, 7.3))):
         d = thing.driver_add("rotation_euler", index).driver
-        d.expression = f"{amount}*sin(frame*{2 * math.pi / (seconds * FPS):.5f}+{phase * (index + 2):.3f})"
+        d.expression = f"{amount}*sin(frame*{2 * math.pi / (period(seconds) * FPS):.5f}+{phase * (index + 2):.3f})"
 
 
 def water(level, frames, density=0.2, film=0.0, waves=0.08):
@@ -392,15 +438,15 @@ def box(name, low, high, mat):
     return o
 
 
-def quays(level):
+def quays(level, wet=False):
     """Brick quay walls with wet cobbled streets on top, along both sides
-    and across both ends."""
+    and across both ends; `wet`, just rained on."""
     m = brick("Quay", (0.07, 0.035, 0.025))
     nodes, links = m.node_tree.nodes, m.node_tree.links
     p = nodes["Principled BSDF"]
     street = nodes.new("ShaderNodeBsdfPrincipled")
     street.inputs["Base Color"].default_value = (0.035, 0.035, 0.04, 1)
-    street.inputs["Roughness"].default_value = 0.3
+    street.inputs["Roughness"].default_value = 0.12 if wet else 0.3
     geometry = nodes.new("ShaderNodeNewGeometry")
     up = nodes.new("ShaderNodeSeparateXYZ")
     top = nodes.new("ShaderNodeMath")
@@ -868,7 +914,7 @@ def underwater_lights(level, under, top):
         uplight(at, target, color, name, UPLIGHT * intensity)
 
 
-def swarm(collection, objects, centre, level, top, reach, close, along=None, layout=SWARM, eyed=False):
+def swarm(collection, objects, centre, level, top, reach, close, along=None, layout=SWARM, eyed=False, loop=None, feet_at=()):
     """Small striders floating in a loose cluster, each an instance of the
     one built, turned its own way, bobbing in its own time, with one
     coloured light under its middle, or eyes on its head shining down
@@ -893,10 +939,10 @@ def swarm(collection, objects, centre, level, top, reach, close, along=None, lay
         one.location = (x, y, level)
         one.scale = (scale, scale, scale)
         bpy.context.scene.collection.objects.link(one)
-        bob(one, level, phase=i * 1.7)
+        bob(one, level, phase=i * 1.7, loop=loop)
         one.driver_add("rotation_euler", 2).driver.expression = f"{math.radians(turn):.4f}"
         if eyed:
-            eyes(one, scale, i)
+            eyes(one, scale, i, feet_at)
             continue
         color, name = SWARM_COLOURS[i % len(SWARM_COLOURS)]
         uplight(Vector((x, y, level - LIGHT_DEPTH)), Vector((x, y, level + SWARM_HEIGHT * 0.6)),
@@ -946,7 +992,7 @@ def eye_aims():
              Vector((side * POOL[0], POOL[1], 0.0))) for side in (-1, 1)]
 
 
-def eyes(one, scale, index):
+def eyes(one, scale, index, feet_at=()):
     """A small dark head at the front of the body, with two warm white
     lamps in it shining forward and down onto the water ahead of the front
     legs, so the legs stand in their light and shadow the pools."""
@@ -983,6 +1029,34 @@ def eyes(one, scale, index):
         light = bpy.data.objects.new(spot.name, spot)
         bpy.context.scene.collection.objects.link(light)
         hang(light, at + (aim - at).normalized() * 0.01)
+        light.rotation_euler = turn
+    torso = Vector((0, 0, FOOT_AIM * SWARM_HEIGHT))
+    led = bpy.data.materials.get("Foot LED") or glowing("Foot LED", FOOT_COLOUR, 10.0)
+    for k, foot in enumerate(feet_at):
+        at = foot + Vector((0, 0, 0.03))
+        turn = (torso - at).to_track_quat('-Z', 'Y').to_euler()
+        ahead = (torso - at).normalized()
+        bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.016, depth=0.06)
+        tube = bpy.context.object
+        tube.name = f"Foot LED housing {index + 1}.{k + 1}"
+        tube.data.materials.append(shell)
+        hang(tube, at - ahead * 0.03)
+        tube.rotation_euler = turn
+        bpy.ops.mesh.primitive_circle_add(radius=0.012, vertices=16, fill_type='NGON')
+        lens = bpy.context.object
+        lens.name = f"Foot LED {index + 1}.{k + 1}"
+        lens.data.materials.append(led)
+        hang(lens, at + ahead * 0.001)
+        lens.rotation_euler = turn
+        spot = bpy.data.lights.new(f"Foot LED {index + 1}.{k + 1}", 'SPOT')
+        spot.energy = FOOT_POWER
+        spot.color = FOOT_COLOUR
+        spot.spot_size = FOOT_BEAM
+        spot.spot_blend = 0.5
+        spot.shadow_soft_size = 0.01
+        light = bpy.data.objects.new(spot.name, spot)
+        bpy.context.scene.collection.objects.link(light)
+        hang(light, at + ahead * 0.005)
         light.rotation_euler = turn
 
 
@@ -1138,6 +1212,235 @@ def close_camera(scene, centre, level, spacing):
     data.dof.focus_distance = (Vector((centre.x - 1.0 * spacing, centre.y - 0.6 * spacing, level + 0.7)) - cam.location).length
     cam.rotation_euler = (look - cam.location).to_track_quat('-Z', 'Y').to_euler()
     return cam
+
+
+def elm(bm, rnd, base):
+    """A bare elm, as they stand along Amsterdam's canals in winter: a
+    trunk forking low into a few limbs that rise and spread like a vase,
+    dividing on into fine twigs."""
+    def branch(at, way, length, radius, depth):
+        tip = at + way * length
+        rotation = way.to_track_quat('Z', 'Y').to_matrix().to_4x4()
+        bmesh.ops.create_cone(bm, cap_ends=False, segments=6, radius1=radius, radius2=radius * 0.72,
+                              depth=length, matrix=Matrix.Translation((at + tip) / 2) @ rotation)
+        if depth == 0:
+            return
+        for k in range(rnd.choice((2, 2, 3))):
+            spin = rnd.uniform(0, 2 * math.pi) if depth < 5 else 2 * math.pi * k / 3 + rnd.uniform(-0.4, 0.4)
+            out = Vector((math.cos(spin), math.sin(spin), 0))
+            lean = rnd.uniform(0.35, 0.75) if depth >= 4 else rnd.uniform(0.3, 1.0)
+            new = (way * (1 - lean) + out * lean + Vector((0, 0, rnd.uniform(0.0, 0.25)))).normalized()
+            branch(tip, new, length * rnd.uniform(0.66, 0.8), radius * 0.62, depth - 1)
+    branch(base, Vector((rnd.uniform(-0.05, 0.05), rnd.uniform(-0.05, 0.05), 1)).normalized(),
+           rnd.uniform(2.8, 3.6), 0.24, 6)
+
+
+def elms(level):
+    """Rows of bare elms along both quays, a few metres in from the edge."""
+    rnd = random.Random(SEED + 7)
+    bm = bmesh.new()
+    z = level + QUAY_HEIGHT
+    y = CANAL_FROM + 3
+    while y < CANAL_TO:
+        if abs(y - BRIDGE_AT) > 8:
+            for side in (-1, 1):
+                elm(bm, rnd, Vector((side * (CANAL + ELM_FROM_EDGE), y + rnd.uniform(-1, 1), z)))
+        y += ELM_SPACING
+    mesh = bpy.data.meshes.new("Elms")
+    bm.to_mesh(mesh)
+    bm.free()
+    for f in mesh.polygons:
+        f.use_smooth = True
+    mesh.materials.append(material("Wet bark", (0.018, 0.016, 0.014), roughness=0.35))
+    o = bpy.data.objects.new("Elms", mesh)
+    bpy.context.scene.collection.objects.link(o)
+
+
+def houseboat(level, x, y, length, rnd, name):
+    """A houseboat moored at the quay: a long dark steel hull, a cabin on
+    it with a band of windows, some lit, under a flat roof."""
+    hull = material("Houseboat hull", (0.012, 0.016, 0.018), roughness=0.35, **{"Coat Weight": 0.3})
+    cabin = material(f"{name} cabin", rnd.choice(((0.05, 0.07, 0.05), (0.09, 0.05, 0.03), (0.06, 0.06, 0.07))),
+                     roughness=0.6)
+    half = length / 2
+    solid(f"{name} hull", (x - 2.1, y - half, level - 0.6), (x + 2.1, y + half, level + 0.5), hull, 0.15)
+    box(f"{name} cabin", (x - 1.85, y - half + 0.8, level + 0.5), (x + 1.85, y + half - 0.8, level + 2.6), cabin)
+    box(f"{name} roof", (x - 2.0, y - half + 0.6, level + 2.6), (x + 2.0, y + half - 0.6, level + 2.75),
+        material("Houseboat roof", (0.02, 0.02, 0.02), roughness=0.4))
+    lit = glowing("Houseboat window", (1.0, 0.6, 0.3), 1.0)
+    dark = material("Dark glass", (0.005, 0.005, 0.006), roughness=0.04)
+    q = y - half + 1.4
+    while q + 1.3 < y + half - 1.2:
+        glass = lit if rnd.random() < 0.45 else dark
+        for side in (-1, 1):
+            box(f"{name} window", (x + side * 1.86 - 0.02, q, level + 1.1), (x + side * 1.86 + 0.02, q + 1.3, level + 2.2),
+                glass)
+        q += 1.9
+
+
+def amsterdam(level):
+    """What makes the canal Amsterdam's beyond its gabled houses and
+    bridge: elms and houseboats."""
+    elms(level)
+    rnd = random.Random(SEED + 11)
+    for i, (x, y, length) in enumerate(((CANAL - 2.3, 21.0, 17.0), (CANAL - 2.3, -32.0, 15.0),
+                                        (-(CANAL - 2.3), -14.0, 18.0), (CANAL - 2.3, 1.0, 16.0))):
+        houseboat(level, x, y, length, rnd, f"Houseboat {i + 1}")
+
+
+def photo_facade(level, path, side, y0, front_height):
+    """A row of real canal-house fronts from a straightened daylight photo,
+    standing in the west (`side` -1) or east row along y from `y0`: the
+    photo gives only their colour, lit like the rest by the street lamps,
+    and their panes (white in `path`'s -panes image, lit rooms whiter) are
+    glass or lit rooms instead of the day's reflections. Returns how far
+    along it reaches."""
+    photo_image = bpy.data.images.load(path)
+    width, height = (n / PHOTO_PPM for n in photo_image.size)
+    front = side * (CANAL + STREET - 0.1)
+    span = (y0, y0 + width)
+    for o in list(bpy.data.objects):
+        if o.name.startswith("West " if side < 0 else "East ") and o.type == 'MESH':
+            w = max(v.co.x for v in o.data.vertices)
+            middle = o.location.y + (w / 2 if side < 0 else -w / 2)
+            if span[0] < middle < span[1]:
+                bpy.data.objects.remove(o, do_unlink=True)
+    m = bpy.data.materials.new("Photo facade")
+    m.use_nodes = True
+    m.blend_method = 'HASHED'
+    nodes, links = m.node_tree.nodes, m.node_tree.links
+    wall = nodes["Principled BSDF"]
+    wall.inputs["Roughness"].default_value = 0.8
+    photo = nodes.new("ShaderNodeTexImage")
+    photo.image = photo_image
+    panes = nodes.new("ShaderNodeTexImage")
+    panes.image = bpy.data.images.load(path.replace(".png", "-panes.png"))
+    panes.image.colorspace_settings.name = 'Non-Color'
+    darker = nodes.new("ShaderNodeMix")
+    darker.data_type = 'RGBA'
+    darker.blend_type = 'MULTIPLY'
+    darker.inputs["Factor"].default_value = 1.0
+    darker.inputs["B"].default_value = (0.7, 0.7, 0.7, 1)
+    links.new(photo.outputs["Color"], darker.inputs["A"])
+    links.new(darker.outputs["Result"], wall.inputs["Base Color"])
+    glass = nodes.new("ShaderNodeBsdfPrincipled")
+    glass.inputs["Base Color"].default_value = (0.005, 0.005, 0.006, 1)
+    glass.inputs["Roughness"].default_value = 0.05
+    room = nodes.new("ShaderNodeEmission")
+    room.inputs["Color"].default_value = (1.0, 0.58, 0.28, 1)
+    room.inputs["Strength"].default_value = 1.0
+    is_pane, is_lit = nodes.new("ShaderNodeMath"), nodes.new("ShaderNodeMath")
+    for node, edge in ((is_pane, 0.25), (is_lit, 0.75)):
+        node.operation = 'GREATER_THAN'
+        node.inputs[1].default_value = edge
+        links.new(panes.outputs["Color"], node.inputs[0])
+    window = nodes.new("ShaderNodeMixShader")
+    links.new(is_lit.outputs["Value"], window.inputs["Fac"])
+    links.new(glass.outputs["BSDF"], window.inputs[1])
+    links.new(room.outputs["Emission"], window.inputs[2])
+    face = nodes.new("ShaderNodeMixShader")
+    links.new(is_pane.outputs["Value"], face.inputs["Fac"])
+    links.new(wall.outputs["BSDF"], face.inputs[1])
+    links.new(window.outputs["Shader"], face.inputs[2])
+    clear = nodes.new("ShaderNodeBsdfTransparent")
+    cut = nodes.new("ShaderNodeMixShader")
+    links.new(photo.outputs["Alpha"], cut.inputs["Fac"])
+    links.new(clear.outputs["BSDF"], cut.inputs[1])
+    links.new(face.outputs["Shader"], cut.inputs[2])
+    links.new(cut.outputs["Shader"], nodes["Material Output"].inputs["Surface"])
+    z = level + QUAY_HEIGHT
+    ends = (y0, y0 + width) if side < 0 else (y0 + width, y0)
+    mesh = bpy.data.meshes.new("Photo facade")
+    mesh.from_pydata([(front, ends[0], z), (front, ends[1], z), (front, ends[1], z + height),
+                      (front, ends[0], z + height)], [], [(0, 1, 2, 3)])
+    uv = mesh.uv_layers.new()
+    for loop, coords in zip(uv.data, ((0, 0), (1, 0), (1, 1), (0, 1))):
+        loop.uv = coords
+    mesh.materials.append(m)
+    o = bpy.data.objects.new("Photo facade", mesh)
+    bpy.context.scene.collection.objects.link(o)
+    backing = bpy.data.materials.get("Facade backing") or material("Facade backing", (0.03, 0.02, 0.018), roughness=0.9)
+    deep = side * (CANAL + STREET + 10)
+    box("Facade backing", (min(front + side * 0.05, deep), y0, z), (max(front + side * 0.05, deep), y0 + width, z + front_height),
+        backing)
+    return y0 + width
+
+
+def photo_rows(level):
+    """The photographed fronts along both quays, where the views see them,
+    if scripts/facades.py has made them."""
+    folder = os.path.join(FOLDER, "facades")
+    for row, side in (("West", -1), ("East", 1)):
+        y = PHOTO_FROM
+        for name, front_height in PHOTO_ROWS[row]:
+            path = os.path.join(folder, f"{name}.png")
+            if not os.path.exists(path):
+                print(f"No {path}: run scripts/facades.py for the photographed fronts")
+                return
+            y = photo_facade(level, path, side, y, front_height)
+
+
+def facade_wash(level):
+    """A soft warm light on both rows of house fronts, as from the street
+    before them, so their brick and trim show at night while the canal
+    stays dark: broad panels a few metres out from the fronts, low over
+    the street, facing them, lighting only the houses."""
+    z = level + QUAY_HEIGHT + 4.0
+    length, y = 20.0, CANAL_FROM
+    while y < CANAL_TO:
+        for side in (-1, 1):
+            wash = bpy.data.lights.new("Facade wash", 'AREA')
+            wash.shape = 'RECTANGLE'
+            wash.size, wash.size_y = 6.0, length
+            wash.energy = FACADE_WASH * length
+            wash.color = (1.0, 0.78, 0.55)
+            wash.spread = math.radians(100)
+            o = bpy.data.objects.new("Facade wash", wash)
+            o.location = (side * (CANAL + STREET - 4.0), y + length / 2, z)
+            o.rotation_euler = (0, math.radians(-90 * side), 0)
+            o.visible_camera = False
+            bpy.context.scene.collection.objects.link(o)
+        y += length
+
+
+def winter(scene, level):
+    """A winter's night under low cloud: the sky a dull glow of the city's
+    light on the cloud, and the faintest mist over the canal, enough to
+    show a halo round a lamp."""
+    ramp = next(n for n in scene.world.node_tree.nodes if n.type == 'VALTORGB')
+    stops = ramp.color_ramp.elements
+    stops[0].color = (0.07, 0.045, 0.032, 1)
+    stops[1].position = 0.6
+    stops[1].color = (0.03, 0.022, 0.02, 1)
+    m = bpy.data.materials.new("Mist")
+    m.use_nodes = True
+    nodes = m.node_tree.nodes
+    nodes.remove(nodes["Principled BSDF"])
+    mist = nodes.new("ShaderNodeVolumePrincipled")
+    mist.inputs["Color"].default_value = (0.8, 0.8, 0.82, 1)
+    mist.inputs["Density"].default_value = MIST
+    mist.inputs["Anisotropy"].default_value = 0.6
+    m.node_tree.links.new(mist.outputs["Volume"], nodes["Material Output"].inputs["Volume"])
+    o = box("Mist", (-CANAL - STREET - 5, CANAL_FROM, level + 0.05), (CANAL + STREET + 5, CANAL_TO, level + 30), m)
+    o.visible_shadow = False
+
+
+def dim(scene, by):
+    """The canal's lights turned down `by`, all but the striders' own,
+    and the moon out; the windows lower still."""
+    for light in bpy.data.lights:
+        if light.name.startswith("Street lamp"):
+            light.energy *= by
+        if light.name.startswith("Moonlight"):
+            light.energy = 0.0
+    for m in bpy.data.materials:
+        name = m.name.split(".")[0]
+        if name in ("Lantern", "Bulb"):
+            m.node_tree.nodes["Emission"].inputs["Strength"].default_value *= by
+        if name in ("Lamplight", "Warm room", "Bright kitchen", "Television", "Houseboat window", "Photo facade",
+                    "Cabin light"):
+            m.node_tree.nodes["Emission"].inputs["Strength"].default_value *= by * EYES_WINDOWS
+    scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value *= by
 
 
 def city_night(scene):
@@ -1595,8 +1898,20 @@ EYES_VIEWS = {
     # From the bridge's parapet, looking down on the pools and the legs'
     # shadows in them.
     "bridge": lambda c, s, w: ((c.x - 1.5, BRIDGE_AT - 4.3, w + max(4.4, BRIDGE_HEIGHT + 1.4) + 1.6),
-                               Vector((c.x + 0.2 * s, c.y - 0.4 * s, w)), 20, None),
+                               Vector((c.x + 0.2 * s, c.y - 0.25 * s, w)), 16, None),
     "close": close_to_one,
+    # From the east quay, low, across the five to the photographed fronts
+    # on the far quay and the bridge.
+    "across": lambda c, s, w: ((CANAL + 0.8, c.y - 4.5, w + QUAY_HEIGHT + 1.65),
+                               Vector((c.x - 3.0, c.y + 1.5, w + 1.0)), 24, None),
+    # Half as high as the bridge's parapet, over the water south of the
+    # five, looking at them searching together with the bridge beyond.
+    "low": lambda c, s, w: ((c.x + 1.0, c.y - 10.0, w + (max(4.4, BRIDGE_HEIGHT + 1.4) + 1.6) / 2),
+                            Vector((c.x, c.y, w)), 20, None),
+    # A passer-by at the east quay's edge, looking down at the swarm
+    # feeding near it.
+    "quay": lambda c, s, w: ((CANAL + 0.3, c.y - 3.5, w + QUAY_HEIGHT + 1.65),
+                             Vector((c.x + 0.3 * s, c.y - 0.1 * s, w - 0.3)), 26, None),
 }
 
 
@@ -1966,6 +2281,30 @@ def sweep_movie(scene, preview, path, frames):
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-r", f"{FPS}", path], check=True)
 
 
+def loop_movie(scene, preview, path, seconds, blend):
+    """A clip that loops unseen: rendered `blend` seconds past its end, and
+    those seconds faded into its start, so its last frame runs on into its
+    first. Everything else in it repeats in `seconds`."""
+    import subprocess
+    folder = path[:-len(".mp4")] + "-frames"
+    step = SWEEP_PREVIEW_STEP if preview else 1
+    scene.frame_start, scene.frame_end = 1, (seconds + blend) * FPS
+    scene.frame_step = step
+    scene.render.filepath = os.path.join(folder, "")
+    bpy.ops.render.render(animation=True)
+    body, fade = seconds * FPS // step, blend * FPS // step
+    joined = (f"[0:v]format=gbrp,split=3[a][b][c];"
+              f"[a]trim=end_frame={fade},setpts=PTS-STARTPTS[head];"
+              f"[b]trim=start_frame={body},setpts=PTS-STARTPTS[tail];"
+              f"[c]trim=start_frame={fade}:end_frame={body},setpts=PTS-STARTPTS[rest];"
+              f"[tail][head]blend=all_expr='A+(B-A)*N/{fade}'[mixed];"
+              f"[mixed][rest]concat=n=2:v=1,format=yuv420p[out]")
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", f"{FPS / step:g}",
+                    "-pattern_type", "glob", "-i", os.path.join(folder, "*.png"),
+                    "-filter_complex", joined, "-map", "[out]",
+                    "-c:v", "libx264", "-crf", "18", "-r", f"{FPS}", path], check=True)
+
+
 def render_settings(scene, preview):
     scene.render.engine = 'CYCLES'
     try:
@@ -2005,7 +2344,7 @@ def main(said):
     eyed = option(said, "--eyes", None)
     alf = alf or view or covered or eyed
     preview = "--preview" in said or (alf and not final)
-    close = "--close" in said or bool(view)
+    close = "--close" in said or bool(view) or eyed == "quay"
     many = "--swarm" in said or close or by_bridge or detail or bool(covered) or bool(eyed)
     scene = empty_scene()
     frames = scene.frame_end
@@ -2047,7 +2386,7 @@ def main(said):
                           os.path.join(ALF, "shadow-strider-schematic.png"))
         return
     water(level, frames, *((EYES_MURK, EYES_FILM, EYES_WAVES) if eyed else (0.2, 0.0, 0.08)))
-    quays(level)
+    quays(level, wet=bool(eyed))
     houses(level)
     lamps(level)
     bollards(level)
@@ -2058,7 +2397,9 @@ def main(said):
     if many:
         along = BRIDGE_AT - EYES_BEFORE_BRIDGE if eyed else BRIDGE_AT - SWARM_BEFORE_BRIDGE if by_bridge else None
         spacing, cluster = swarm(collection, [strider, upright] + made, centre, level, top, reach, close, along,
-                                 feeding() if eyed else SWARM, bool(eyed))
+                                 feeding() if eyed else SWARM, bool(eyed),
+                                 LOOP_SECONDS if eyed == "loop" else None,
+                                 [(f - centre) * (SWARM_HEIGHT / (top - level)) for f in under])
         height, distance, eye, aside, drop = SWARM_HEIGHT, 4.0 * spacing, 3.4, 0.1, 0.14
         if covered:
             canopy(level, cluster, spacing, reach * SWARM_HEIGHT / (top - level))
@@ -2078,6 +2419,12 @@ def main(said):
     orbit = orbit_camera(scene, centre, height, frames)
     cover = cover_camera(scene, centre, height, distance, eye, aside, drop)
     city_night(scene)
+    if eyed:
+        amsterdam(level)
+        photo_rows(level)
+        dim(scene, EYES_DIM)
+        winter(scene, level)
+        facade_wash(level)
     render_settings(scene, preview)
     os.makedirs(FOLDER, exist_ok=True)
     name = "WaterStriders" if many else "WaterStrider"
@@ -2105,8 +2452,13 @@ def main(said):
             scene.render.filepath = os.path.join(ALF, f"swarm-canopy-{seen}{suffix}.png")
             bpy.ops.render.render(write_still=True)
         return
+    if eyed == "loop":
+        at, look, lens, fstop = EYES_VIEWS[LOOP_VIEW](cluster, spacing, level)
+        scene.camera = aimed(scene, "Eyes loop", Vector(at), look, lens, fstop)
+        loop_movie(scene, preview, os.path.join(ALF, f"swarm-eyes-loop{suffix}.mp4"), LOOP_SECONDS, LOOP_BLEND)
+        return
     if eyed:
-        for seen in EYES_VIEWS if eyed == "all" else [eyed]:
+        for seen in EYES_VIEWS if eyed == "all" else eyed.split(","):
             at, look, lens, fstop = EYES_VIEWS[seen](cluster, spacing, level)
             scene.camera = aimed(scene, f"Eyes {seen}", Vector(at), look, lens, fstop)
             scene.frame_set(1)
