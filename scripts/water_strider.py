@@ -159,7 +159,9 @@ ENDS_SPAN = 9.0
 ENDS_HEIGHT = 2.8
 # Daylight (--day): the overcast sky's strength.
 DAY_SKY = 1.5
-ENDS = ((-5.8, -6.0, 330), (-5.5, -9.6, 200), (-4.6, -13.0, 290), (5.8, -6.8, 150), (5.6, -10.8, 40))
+# each turned away from the bridge and far enough from it that its lamps
+# light only water
+ENDS = ((-5.8, -8.0, 160), (-5.5, -11.6, 225), (-4.6, -15.0, 170), (5.8, -8.8, 200), (5.6, -12.8, 135))
 EYES_MURK = 0.3
 EYES_FILM = 30.0
 EYES_WAVES = 0.04
@@ -247,6 +249,10 @@ SCREENS = {
 # HOOPS_BOAT, out of the lights' way.
 HOOPS_EYE = (0.0, -22.0, 2.2)
 HOOPS_BOAT = (-6.5, -10.0)
+# --shadow hoops --loop: a clip this long that loops unseen, the water
+# moving and the two lights taking turns, each fading up, holding and
+# fading to dark, so one projection shows at a time.
+HOOPS_LOOP = 6
 
 
 def arguments():
@@ -2014,7 +2020,7 @@ EYES_VIEWS = {
     # among the onlookers, up the canal to the bridge, three by its west
     # end and two by its east, the channel and the arch open between them.
     "ends": lambda c, s, w: ((CANAL + 0.8, BRIDGE_AT - 24.0, w + QUAY_HEIGHT + 1.65),
-                             Vector((-0.8, BRIDGE_AT - 6.0, w + 0.9)), 30, None),
+                             Vector((-1.2, BRIDGE_AT - 7.0, w + 0.9)), 26, None),
     # A passer-by at the east quay's edge, looking down at the swarm
     # feeding near it.
     "quay": lambda c, s, w: ((CANAL + 0.3, c.y - 3.5, w + QUAY_HEIGHT + 1.65),
@@ -2433,6 +2439,23 @@ def loop_movie(scene, preview, path, seconds, blend):
                     "-c:v", "libx264", "-crf", "18", "-r", f"{FPS}", path], check=True)
 
 
+def alternate(lights, seconds, power):
+    """The `lights` taking turns through `seconds`, over and over: each in
+    its share of them fading up, holding at `power` and fading to dark, the
+    others dark meanwhile."""
+    share = seconds / len(lights)
+    fade = share / 4
+    for k, light in enumerate(lights):
+        start = k * share
+        keys = {0.0: 0.0, seconds: 0.0, start: 0.0, start + fade: power,
+                start + share - fade: power, start + share: 0.0}
+        for t, energy in sorted(keys.items()):
+            light.data.energy = energy
+            light.data.keyframe_insert("energy", frame=1 + t * FPS)
+        curve = light.data.animation_data.action.fcurves.find("energy")
+        curve.modifiers.new('CYCLES')
+
+
 def loop_settings(scene):
     """The loop's own render settings, beyond the final ones."""
     scene.render.resolution_x, scene.render.resolution_y = LOOP_SIZE
@@ -2489,6 +2512,9 @@ def main(said):
     many = "--swarm" in said or close or by_bridge or detail or bool(covered) or bool(eyed)
     scene = empty_scene()
     frames = scene.frame_end
+    looping = facade == "hoops" and "--loop" in said
+    if looping:
+        frames = (HOOPS_LOOP + LOOP_BLEND) * FPS
     collection, members = import_water_strider()
     strider, upright = stand_up(members)
     dyneema(members)
@@ -2554,7 +2580,7 @@ def main(said):
             wake(cluster, spacing)
             sail(level)
     else:
-        bob(strider)
+        bob(strider, loop=HOOPS_LOOP if looping else None)
         underwater_lights(level, under, top)
         height, distance, eye, aside, drop = top - level, 12.5, 1.6, 0.3, 0.0
     if facade:
@@ -2570,9 +2596,14 @@ def main(said):
     if eyed:
         amsterdam(level)
         photo_rows(level)
-        dim(scene, EYES_DIM)
-        winter(scene, level)
-        facade_wash(level)
+        if ends:
+            # lit as the cover (--view above --headlights): the city's
+            # night undimmed, no mist or wash, only the windows lower
+            dim(scene, 1.0)
+        else:
+            dim(scene, EYES_DIM)
+            winter(scene, level)
+            facade_wash(level)
         if "--day" in said:
             daylight(scene)
     render_settings(scene, preview)
@@ -2626,6 +2657,13 @@ def main(said):
             lit = "-headlights" if headlights else ""
             scene.render.filepath = os.path.join(ALF, f"swarm-{seen}{lit}{suffix}.png")
             bpy.ops.render.render(write_still=True)
+        return
+    if looping:
+        alternate(sorted((o for o in scene.objects if o.name.startswith("Shadow light")), key=lambda o: o.name),
+                  HOOPS_LOOP, SCREEN_POWER)
+        if not preview:
+            loop_settings(scene)
+        loop_movie(scene, preview, os.path.join(ALF, f"shadow-strider-hoops-loop{suffix}.mp4"), HOOPS_LOOP, LOOP_BLEND)
         return
     if alf:
         if "--movie" in said and facade:

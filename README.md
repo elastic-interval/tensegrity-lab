@@ -104,6 +104,7 @@ or `all`:
 
     Blender -b --python scripts/water_strider.py -- --shadow all [--final]           # shadow-strider-<facade>.png
     Blender -b --python scripts/water_strider.py -- --shadow museum --movie [--final] # shadow-strider-museum-sweep.mp4, 10 s
+    Blender -b --python scripts/water_strider.py -- --shadow hoops --loop [--final]  # shadow-strider-hoops-loop.mp4: 6 s that loops unseen, the water moving, the two lights taking turns so one projection shows at a time
     Blender -b --python scripts/water_strider.py -- --schematic                      # shadow-strider-schematic.png
 
 The schematic prints the strut count, cable count, total strut length and size.
