@@ -1009,6 +1009,14 @@ def swarm(collection, objects, centre, level, top, reach, close, along=None, lay
     return spacing, centre
 
 
+def searching(layout):
+    """The same places, each strider turned to face straight out from the
+    group's middle, as if searching."""
+    mu = sum(u for u, _, _ in layout) / len(layout)
+    mv = sum(v for _, v, _ in layout) / len(layout)
+    return [(u, v, math.degrees(math.atan2(-(u - mu), v - mv))) for u, v, _ in layout]
+
+
 def strider_places(cluster, spacing):
     return [Vector((cluster.x + u * spacing, cluster.y + v * spacing, cluster.z)) for u, v, _ in SWARM]
 
@@ -2535,7 +2543,8 @@ def main(said):
     if many:
         along = BRIDGE_AT - EYES_BEFORE_BRIDGE if eyed else BRIDGE_AT - SWARM_BEFORE_BRIDGE if by_bridge else None
         spacing, cluster = swarm(collection, [strider, upright] + made, centre, level, top, reach, close, along,
-                                 feeding() if eyed else SWARM, bool(eyed) or headlights,
+                                 feeding() if eyed else searching(SWARM) if headlights else SWARM,
+                                 bool(eyed) or headlights,
                                  LOOP_SECONDS if eyed == "loop" else None,
                                  [(f - centre) * (SWARM_HEIGHT / (top - level)) for f in under],
                                  ENDS if ends else None, headlights)
