@@ -114,10 +114,12 @@ Swarm of Water Striders:
     Blender -b --python scripts/water_strider.py -- --swarm --schematic   # swarm-schematic-strider.png, swarm-schematic-layout.png
     Blender -b --python scripts/water_strider.py -- --detail [--final]    # swarm-strider-detail.png
     Blender -b --python scripts/water_strider.py -- --view all [--final]  # swarm-quay, -across, -above, -among, -beside, -boat .png (or --view quay …)
+    Blender -b --python scripts/water_strider.py -- --view above --headlights [--final]  # swarm-above-headlights.png: the same, each strider with its head lamps and its foot LEDs in its colour instead of the light under it
     Blender -b --python scripts/water_strider.py -- --canopy all [--final] # swarm-canopy-cover.png, -street.png, swarm-canopy-movie.mp4 (12 s): a lycra hexagon stretched flat in a horizontal hoop over the swarm, lit from below, a passing boat's wake rocking it
     Blender -b --python scripts/facades.py                               # water-strider/facades/: CC0 Prinsengracht photos from Commons, straightened, for the eyed canal's house fronts
     Blender -b --python scripts/water_strider.py -- --eyes all [--final]  # swarm-eyes-<view>.png: five striders feeding by the bridge on a winter's night, each with two warm lamps in its head lighting pools on the water past its front legs and shielded LEDs at its feet lighting its legs
     Blender -b --python scripts/water_strider.py -- --eyes bridge,across,low [--final]  # some of the views: wide, bridge, close, quay, low, across
+    Blender -b --python scripts/water_strider.py -- --eyes ends [--day] [--final]  # swarm-eyes-ends[-day].png: a narrower canal, three by one end of the bridge and two by the other, the channel open, each strider's foot LEDs its own colour at equal brightness; --day the same view by an overcast winter's day
     Blender -b --python scripts/water_strider.py -- --eyes loop [--final] # swarm-eyes-loop.mp4: 5 s from the bridge that loops unseen, its last second faded into its first
     Blender -b --python scripts/water_strider.py -- --schematic --eyes all  # swarm-eyes-schematic-strider.png (lamps and beams), -layout.png (headings as arrows)
 

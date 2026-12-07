@@ -149,6 +149,17 @@ FOOT_POWER = 80
 FOOT_BEAM = math.radians(28)
 FOOT_COLOUR = (1.0, 0.93, 0.85)
 FOOT_AIM = 0.6
+# With --eyes ends: a narrower canal, its bridge's arch narrower too, and
+# the five gathered at the bridge's ends, three at its west end and two at
+# its east, close by the quay walls, the channel between them and under the
+# arch left open; each (x, y from the bridge's middle, turn). Each one's
+# foot LEDs are its own colour, as bright to the eye as the others.
+ENDS_CANAL = 7.5
+ENDS_SPAN = 9.0
+ENDS_HEIGHT = 2.8
+# Daylight (--day): the overcast sky's strength.
+DAY_SKY = 1.5
+ENDS = ((-5.8, -6.0, 330), (-5.5, -9.6, 200), (-4.6, -13.0, 290), (5.8, -6.8, 150), (5.6, -10.8, 40))
 EYES_MURK = 0.3
 EYES_FILM = 30.0
 EYES_WAVES = 0.04
@@ -641,43 +652,53 @@ def houses(level):
     row(rnd, materials, Vector((front, CANAL_FROM - STREET, z)), math.radians(180), 2 * front, "South")
 
 
-def lamps(level):
-    """Lanterns on dark green posts along both quay edges."""
+def lantern(x, y, z, post, glass):
+    """A lantern on a dark green post standing at (x, y, z)."""
+    bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=0.06, depth=3.8, location=(x, y, z + 1.9))
+    bpy.context.object.data.materials.append(post)
+    bpy.ops.mesh.primitive_cylinder_add(vertices=6, radius=0.16, depth=0.4, location=(x, y, z + 4.0))
+    bpy.context.object.data.materials.append(glass)
+    light = bpy.data.lights.new("Street lamp", 'POINT')
+    light.energy = 400
+    light.color = (1.0, 0.72, 0.42)
+    light.shadow_soft_size = 0.15
+    o = bpy.data.objects.new("Street lamp", light)
+    o.location = (x, y, z + 3.7)
+    bpy.context.scene.collection.objects.link(o)
+
+
+def lamps(level, clear=8.0):
+    """Lanterns on dark green posts along both quay edges, none within
+    `clear` of the bridge."""
     post = material("Lamp post", (0.01, 0.03, 0.02), roughness=0.4, metallic=0.6)
     glass = glowing("Lantern", (1.0, 0.72, 0.42), 25.0)
     z = level + QUAY_HEIGHT
     y = CANAL_FROM + 6
     while y < CANAL_TO:
-        if abs(y - BRIDGE_AT) > 8:
+        if abs(y - BRIDGE_AT) > clear:
             for side in (-1, 1):
-                x = side * (CANAL + 0.8)
-                bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=0.06, depth=3.8, location=(x, y, z + 1.9))
-                bpy.context.object.data.materials.append(post)
-                bpy.ops.mesh.primitive_cylinder_add(vertices=6, radius=0.16, depth=0.4, location=(x, y, z + 4.0))
-                bpy.context.object.data.materials.append(glass)
-                light = bpy.data.lights.new("Street lamp", 'POINT')
-                light.energy = 400
-                light.color = (1.0, 0.72, 0.42)
-                light.shadow_soft_size = 0.15
-                o = bpy.data.objects.new("Street lamp", light)
-                o.location = (x, y, z + 3.7)
-                bpy.context.scene.collection.objects.link(o)
+                lantern(side * (CANAL + 0.8), y, z, post, glass)
         y += LAMP_SPACING
 
 
 def bridge(level, opening=BRIDGE_SPAN, clearance=BRIDGE_HEIGHT):
-    """A brick arch bridge across the canal, its arch and parapet outlined
-    in small bulbs on both faces, as Amsterdam's are: the arch `opening`
-    wide at the water, its crown `clearance` above it."""
+    """A brick arch bridge across the canal as Amsterdam's are: a white
+    stone ring round the arch, a dark deck humped gently from quay to
+    quay, iron railings along it and a lantern at each corner; the arch
+    `opening` wide at the water, its crown `clearance` above it."""
     span, rise, spring = opening / 2, clearance + 0.3, level - 0.3
-    deck = level + max(4.4, clearance + 1.4)
-    reach = CANAL + 6
+    street, crown = level + QUAY_HEIGHT, level + clearance + 0.8
+    reach = CANAL + 7
+    thick = 9.0
+
+    def deck(x):
+        return street + (crown - street) * math.cos(math.pi * x / (2 * reach)) ** 2
+
     arch = [(span * math.cos(t), spring + rise * math.sin(t))
             for t in (math.pi * i / 24 for i in range(25))]
+    top = [(x, deck(x)) for x in (reach - 2 * reach * i / 40 for i in range(41))]
     outline = [(-reach, level - 2.7), (-span, level - 2.7)] + list(reversed(arch)) + [
-        (span, level - 2.7), (reach, level - 2.7), (reach, level + QUAY_HEIGHT),
-        (CANAL - 2, deck), (-(CANAL - 2), deck), (-reach, level + QUAY_HEIGHT)]
-    thick = 9.0
+        (span, level - 2.7), (reach, level - 2.7)] + top
     bm = bmesh.new()
     front = [bm.verts.new((x, -thick / 2, z)) for x, z in outline]
     back = [bm.verts.new((x, thick / 2, z)) for x, z in outline]
@@ -685,38 +706,64 @@ def bridge(level, opening=BRIDGE_SPAN, clearance=BRIDGE_HEIGHT):
     bm.faces.new(list(reversed(back)))
     for i in range(len(outline)):
         j = (i + 1) % len(outline)
-        bm.faces.new((front[j], front[i], back[i], back[j]))
+        f = bm.faces.new((front[j], front[i], back[i], back[j]))
+        if min(outline[i][1], outline[j][1]) > street - 0.01:
+            f.material_index = 1
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     mesh = bpy.data.meshes.new("Bridge")
     bm.to_mesh(mesh)
     bm.free()
     mesh.materials.append(brick("Bridge brick", (0.09, 0.03, 0.02)))
+    mesh.materials.append(material("Bridge deck", (0.025, 0.025, 0.027), roughness=0.3))
     o = bpy.data.objects.new("Bridge", mesh)
     o.location = (0, BRIDGE_AT, 0)
     bpy.context.scene.collection.objects.link(o)
 
-    def along(points, spacing):
-        out = []
-        for (x0, z0), (x1, z1) in zip(points, points[1:]):
-            n = max(1, round(math.hypot(x1 - x0, z1 - z0) / spacing))
-            out += [(x0 + (x1 - x0) * k / n, z0 + (z1 - z0) * k / n) for k in range(n)]
-        return out + [points[-1]]
-
-    lit = [(x, z + 0.12) for x, z in along(arch, 0.35)]
-    parapet = [(-reach + 1, level + QUAY_HEIGHT + 0.1), (-(CANAL - 2), deck + 0.1),
-               (CANAL - 2, deck + 0.1), (reach - 1, level + QUAY_HEIGHT + 0.1)]
-    lit += along(parapet, 0.35)
-    bulbs = bmesh.new()
-    for y in (BRIDGE_AT - thick / 2 - 0.05, BRIDGE_AT + thick / 2 + 0.05):
-        for x, z in lit:
-            made = bmesh.ops.create_icosphere(bulbs, subdivisions=1, radius=0.035)
-            bmesh.ops.translate(bulbs, verts=made["verts"], vec=(x, y, z))
-    mesh = bpy.data.meshes.new("Bridge bulbs")
-    bulbs.to_mesh(mesh)
-    bulbs.free()
-    mesh.materials.append(glowing("Bulb", (1.0, 0.78, 0.5), 40.0))
-    o = bpy.data.objects.new("Bridge bulbs", mesh)
+    ring = bmesh.new()
+    band = 0.45
+    for y in (BRIDGE_AT - thick / 2 - 0.03, BRIDGE_AT + thick / 2 + 0.03):
+        inner = [ring.verts.new((span * math.cos(t), y, spring + rise * math.sin(t)))
+                 for t in (math.pi * i / 24 for i in range(25))]
+        outer = [ring.verts.new(((span + band) * math.cos(t), y, spring + (rise + band) * math.sin(t)))
+                 for t in (math.pi * i / 24 for i in range(25))]
+        for i in range(24):
+            ring.faces.new((inner[i], inner[i + 1], outer[i + 1], outer[i]))
+    mesh = bpy.data.meshes.new("Bridge ring")
+    ring.to_mesh(mesh)
+    ring.free()
+    mesh.materials.append(material("Bridge stone", (0.42, 0.4, 0.36), roughness=0.6))
+    o = bpy.data.objects.new("Bridge ring", mesh)
     bpy.context.scene.collection.objects.link(o)
+
+    iron = material("Railing", (0.01, 0.025, 0.02), roughness=0.4, metallic=0.6)
+    rails = bmesh.new()
+    xs = [-reach + 1.5 + i * 0.25 for i in range(int((2 * reach - 3) / 0.25) + 1)]
+    for y in (BRIDGE_AT - thick / 2 + 0.08, BRIDGE_AT + thick / 2 - 0.08):
+        for k, x in enumerate(xs):
+            if k % 5 == 0:
+                made = bmesh.ops.create_cone(rails, cap_ends=True, segments=6, radius1=0.02, radius2=0.02, depth=1.0)
+                bmesh.ops.translate(rails, verts=made["verts"], vec=(x, y, deck(x) + 0.5))
+        for height in (0.95, 0.15):
+            for x0, x1 in zip(xs, xs[1:]):
+                a, b = Vector((x0, y, deck(x0) + height)), Vector((x1, y, deck(x1) + height))
+                made = bmesh.ops.create_cube(rails, size=1.0)
+                bmesh.ops.scale(rails, vec=((b - a).length + 0.01, 0.03, 0.04), verts=made["verts"])
+                bmesh.ops.rotate(rails, verts=made["verts"], cent=(0, 0, 0),
+                                 matrix=Matrix.Rotation(-math.atan2(b.z - a.z, b.x - a.x), 3, 'Y'))
+                bmesh.ops.translate(rails, verts=made["verts"], vec=(a + b) / 2)
+    mesh = bpy.data.meshes.new("Railings")
+    rails.to_mesh(mesh)
+    rails.free()
+    mesh.materials.append(iron)
+    o = bpy.data.objects.new("Railings", mesh)
+    bpy.context.scene.collection.objects.link(o)
+
+    post = material("Lamp post", (0.01, 0.03, 0.02), roughness=0.4, metallic=0.6)
+    glass = glowing("Lantern", (1.0, 0.72, 0.42), 25.0)
+    for side in (-1, 1):
+        for end in (-1, 1):
+            x = side * (CANAL + 0.4)
+            lantern(x, BRIDGE_AT + end * (thick / 2 - 0.35), deck(x), post, glass)
 
 
 def people_materials():
@@ -785,7 +832,7 @@ def onlookers(level, rnd, materials):
             for _ in range(rnd.choice((1, 1, 2, 2, 3))):
                 n += 1
                 o = person(f"Onlooker {n}", rnd, materials)
-                o.location = (side * rnd.uniform(12.7, 13.6), y + rnd.uniform(-0.4, 0.4), z)
+                o.location = (side * rnd.uniform(CANAL + 0.7, CANAL + 1.6), y + rnd.uniform(-0.4, 0.4), z)
                 o.rotation_euler = (0, 0, math.radians(-90 * side + rnd.uniform(-45, 45)))
             y += rnd.uniform(1.8, 4.5)
 
@@ -865,14 +912,14 @@ def sloep(level, x, y, rnd, materials):
     bpy.context.scene.collection.objects.link(o)
 
 
-def visitors(level, close, boat=None):
+def visitors(level, close, boat=None, tour=(-8.0, 30.0)):
     """Onlookers on the quays, a tour boat further along, and a small boat
     with people in it beside the striders, on their left as the camera
     sees them."""
     rnd = random.Random(SEED + 1)
     materials = people_materials()
     onlookers(level, rnd, materials)
-    tour_boat(level, -8.0, 30.0)
+    tour_boat(level, *tour)
     x, y = boat or ((1.0, 10.0) if close else (-6.5, 2.0))
     sloep(level, x, y, rnd, materials)
 
@@ -919,12 +966,16 @@ def underwater_lights(level, under, top):
         uplight(at, target, color, name, UPLIGHT * intensity)
 
 
-def swarm(collection, objects, centre, level, top, reach, close, along=None, layout=SWARM, eyed=False, loop=None, feet_at=()):
+def swarm(collection, objects, centre, level, top, reach, close, along=None, layout=SWARM, eyed=False, loop=None, feet_at=(),
+          placed=None, coloured=False):
     """Small striders floating in a loose cluster, each an instance of the
     one built, turned its own way, bobbing in its own time, with one
     coloured light under its middle, or eyes on its head shining down
     ahead of it. Close up, the cluster floats near the
-    east quay, so the quay and its bollards stand beside it for scale."""
+    east quay, so the quay and its bollards stand beside it for scale.
+    `placed`, each one's place in metres instead, its x and its y from the
+    bridge's middle, and its turn; its foot LEDs then its own colour, as
+    they are if `coloured`."""
     for o in objects:
         collection.objects.link(o)
         bpy.context.scene.collection.objects.unlink(o)
@@ -936,8 +987,8 @@ def swarm(collection, objects, centre, level, top, reach, close, along=None, lay
         centre = centre + Vector((CANAL - 1.7 * spacing - reach * scale - 0.8 - centre.x, 0, 0))
     if along is not None:
         centre = Vector((centre.x, along, centre.z))
-    for i, (u, v, turn) in enumerate(layout):
-        x, y = centre.x + u * spacing, centre.y + v * spacing
+    for i, (u, v, turn) in enumerate(placed or layout):
+        x, y = (u, BRIDGE_AT + v) if placed else (centre.x + u * spacing, centre.y + v * spacing)
         one = bpy.data.objects.new(f"Strider {i + 1}", None)
         one.instance_type = 'COLLECTION'
         one.instance_collection = collection
@@ -947,11 +998,14 @@ def swarm(collection, objects, centre, level, top, reach, close, along=None, lay
         bob(one, level, phase=i * 1.7, loop=loop)
         one.driver_add("rotation_euler", 2).driver.expression = f"{math.radians(turn):.4f}"
         if eyed:
-            eyes(one, scale, i, feet_at)
+            eyes(one, scale, i, feet_at, SWARM_COLOURS[i % len(SWARM_COLOURS)][0] if placed or coloured else None)
             continue
         color, name = SWARM_COLOURS[i % len(SWARM_COLOURS)]
         uplight(Vector((x, y, level - LIGHT_DEPTH)), Vector((x, y, level + SWARM_HEIGHT * 0.6)),
                 color, f"{name} {i + 1}", SWARM_LIGHT, lens_radius=0.04)
+    if placed:
+        centre = Vector((sum(x for x, _, _ in placed) / len(placed),
+                         BRIDGE_AT + sum(y for _, y, _ in placed) / len(placed), centre.z))
     return spacing, centre
 
 
@@ -997,7 +1051,12 @@ def eye_aims():
              Vector((side * POOL[0], POOL[1], 0.0))) for side in (-1, 1)]
 
 
-def eyes(one, scale, index, feet_at=()):
+def brightness(colour):
+    """How bright a light of this colour looks, for the same power."""
+    return 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2]
+
+
+def eyes(one, scale, index, feet_at=(), colour=None):
     """A small dark head at the front of the body, with two warm white
     lamps in it shining forward and down onto the water ahead of the front
     legs, so the legs stand in their light and shadow the pools."""
@@ -1036,7 +1095,9 @@ def eyes(one, scale, index, feet_at=()):
         hang(light, at + (aim - at).normalized() * 0.01)
         light.rotation_euler = turn
     torso = Vector((0, 0, FOOT_AIM * SWARM_HEIGHT))
-    led = bpy.data.materials.get("Foot LED") or glowing("Foot LED", FOOT_COLOUR, 10.0)
+    colour = colour or FOOT_COLOUR
+    stronger = brightness(FOOT_COLOUR) / brightness(colour)
+    led = glowing(f"Foot LED {index + 1}", colour, 10.0 * stronger)
     for k, foot in enumerate(feet_at):
         at = foot + Vector((0, 0, 0.03))
         turn = (torso - at).to_track_quat('-Z', 'Y').to_euler()
@@ -1054,8 +1115,8 @@ def eyes(one, scale, index, feet_at=()):
         hang(lens, at + ahead * 0.001)
         lens.rotation_euler = turn
         spot = bpy.data.lights.new(f"Foot LED {index + 1}.{k + 1}", 'SPOT')
-        spot.energy = FOOT_POWER
-        spot.color = FOOT_COLOUR
+        spot.energy = FOOT_POWER * stronger
+        spot.color = colour
         spot.spot_size = FOOT_BEAM
         spot.spot_blend = 0.5
         spot.shadow_soft_size = 0.01
@@ -1446,6 +1507,25 @@ def dim(scene, by):
                     "Cabin light"):
             m.node_tree.nodes["Emission"].inputs["Strength"].default_value *= by * EYES_WINDOWS
     scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value *= by
+
+
+def daylight(scene):
+    """The same canal by day under winter cloud: the sky an even bright
+    grey, the street lamps, lit windows and the wash on the fronts out;
+    the striders' own lamps stay on, as they would."""
+    ramp = next(n for n in scene.world.node_tree.nodes if n.type == 'VALTORGB')
+    stops = ramp.color_ramp.elements
+    stops[0].color = (0.62, 0.64, 0.67, 1)
+    stops[1].position = 0.6
+    stops[1].color = (0.5, 0.53, 0.58, 1)
+    scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value = DAY_SKY
+    for light in bpy.data.lights:
+        if light.name.startswith(("Street lamp", "Facade wash", "Moonlight")):
+            light.energy = 0.0
+    for m in bpy.data.materials:
+        if m.name.split(".")[0] in ("Lantern", "Bulb", "Lamplight", "Warm room", "Bright kitchen", "Television",
+                                    "Houseboat window", "Photo facade", "Cabin light"):
+            m.node_tree.nodes["Emission"].inputs["Strength"].default_value = 0.0
 
 
 def city_night(scene):
@@ -1913,6 +1993,11 @@ EYES_VIEWS = {
     # five, looking at them searching together with the bridge beyond.
     "low": lambda c, s, w: ((c.x + 1.0, c.y - 10.0, w + (max(4.4, BRIDGE_HEIGHT + 1.4) + 1.6) / 2),
                             Vector((c.x, c.y, w)), 20, None),
+    # In the narrower canal (--eyes ends), as "wide": from the east quay
+    # among the onlookers, up the canal to the bridge, three by its west
+    # end and two by its east, the channel and the arch open between them.
+    "ends": lambda c, s, w: ((CANAL + 0.8, BRIDGE_AT - 24.0, w + QUAY_HEIGHT + 1.65),
+                             Vector((-0.8, BRIDGE_AT - 6.0, w + 0.9)), 30, None),
     # A passer-by at the east quay's edge, looking down at the swarm
     # feeding near it.
     "quay": lambda c, s, w: ((CANAL + 0.3, c.y - 3.5, w + QUAY_HEIGHT + 1.65),
@@ -2367,6 +2452,7 @@ def render_settings(scene, preview):
 
 
 def main(said):
+    global CANAL
     final = "--final" in said
     facade = option(said, "--shadow", None)
     by_bridge = "--bridge" in said
@@ -2379,6 +2465,10 @@ def main(said):
     alf = alf or view or covered or eyed
     preview = "--preview" in said or (alf and not final)
     close = "--close" in said or bool(view) or eyed == "quay"
+    ends = bool(eyed) and "ends" in eyed.split(",")
+    headlights = bool(view) and "--headlights" in said
+    if ends:
+        CANAL = ENDS_CANAL
     many = "--swarm" in said or close or by_bridge or detail or bool(covered) or bool(eyed)
     scene = empty_scene()
     frames = scene.frame_end
@@ -2423,18 +2513,22 @@ def main(said):
     water(level, frames, *((EYES_MURK, EYES_FILM, EYES_WAVES) if eyed else (0.2, 0.0, 0.08)))
     quays(level, wet=bool(eyed))
     houses(level)
-    lamps(level)
+    lamps(level, 13.0 if ends else 8.0)  # by the bridge's own lanterns
     bollards(level)
-    visitors(level, close, HOOPS_BOAT if facade == "hoops" else
-             (BOAT_LANE, BOAT_FROM) if covered else None)
-    bridge(level, float(option(said, "--bridge-span", BRIDGE_SPAN)),
-           float(option(said, "--bridge-height", BRIDGE_HEIGHT)))
+    if ends:
+        visitors(level, close, (0.6, BRIDGE_AT - 3.0), tour=(-(CANAL - 2.3), 10.0))
+    else:
+        visitors(level, close, HOOPS_BOAT if facade == "hoops" else
+                 (BOAT_LANE, BOAT_FROM) if covered else None)
+    bridge(level, float(option(said, "--bridge-span", ENDS_SPAN if ends else BRIDGE_SPAN)),
+           float(option(said, "--bridge-height", ENDS_HEIGHT if ends else BRIDGE_HEIGHT)))
     if many:
         along = BRIDGE_AT - EYES_BEFORE_BRIDGE if eyed else BRIDGE_AT - SWARM_BEFORE_BRIDGE if by_bridge else None
         spacing, cluster = swarm(collection, [strider, upright] + made, centre, level, top, reach, close, along,
-                                 feeding() if eyed else SWARM, bool(eyed),
+                                 feeding() if eyed else SWARM, bool(eyed) or headlights,
                                  LOOP_SECONDS if eyed == "loop" else None,
-                                 [(f - centre) * (SWARM_HEIGHT / (top - level)) for f in under])
+                                 [(f - centre) * (SWARM_HEIGHT / (top - level)) for f in under],
+                                 ENDS if ends else None, headlights)
         height, distance, eye, aside, drop = SWARM_HEIGHT, 4.0 * spacing, 3.4, 0.1, 0.14
         if covered:
             canopy(level, cluster, spacing, reach * SWARM_HEIGHT / (top - level))
@@ -2460,6 +2554,8 @@ def main(said):
         dim(scene, EYES_DIM)
         winter(scene, level)
         facade_wash(level)
+        if "--day" in said:
+            daylight(scene)
     render_settings(scene, preview)
     os.makedirs(FOLDER, exist_ok=True)
     name = "WaterStriders" if many else "WaterStrider"
@@ -2495,11 +2591,12 @@ def main(said):
         loop_movie(scene, preview, os.path.join(ALF, f"swarm-eyes-loop{suffix}.mp4"), LOOP_SECONDS, LOOP_BLEND)
         return
     if eyed:
-        for seen in EYES_VIEWS if eyed == "all" else eyed.split(","):
+        for seen in [v for v in EYES_VIEWS if v != "ends"] if eyed == "all" else eyed.split(","):
             at, look, lens, fstop = EYES_VIEWS[seen](cluster, spacing, level)
             scene.camera = aimed(scene, f"Eyes {seen}", Vector(at), look, lens, fstop)
             scene.frame_set(1)
-            scene.render.filepath = os.path.join(ALF, f"swarm-eyes-{seen}{suffix}.png")
+            day = "-day" if "--day" in said else ""
+            scene.render.filepath = os.path.join(ALF, f"swarm-eyes-{seen}{day}{suffix}.png")
             bpy.ops.render.render(write_still=True)
         return
     if view:
@@ -2507,7 +2604,8 @@ def main(said):
             at, look, lens, fstop = VIEWS[seen](cluster, spacing, level)
             scene.camera = aimed(scene, f"View {seen}", Vector(at), look, lens, fstop)
             scene.frame_set(1)
-            scene.render.filepath = os.path.join(ALF, f"swarm-{seen}{suffix}.png")
+            lit = "-headlights" if headlights else ""
+            scene.render.filepath = os.path.join(ALF, f"swarm-{seen}{lit}{suffix}.png")
             bpy.ops.render.render(write_still=True)
         return
     if alf:
