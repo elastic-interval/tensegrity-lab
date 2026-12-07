@@ -253,6 +253,10 @@ HOOPS_BOAT = (-6.5, -10.0)
 # moving and the two lights taking turns, each fading up, holding and
 # fading to dark, so one projection shows at a time.
 HOOPS_LOOP = 6
+# --view above --headlights --loop: the cover with its water rippling,
+# looping in this many seconds, rendered with these samples.
+COVER_LOOP = 4
+COVER_SAMPLES = 32
 
 
 def arguments():
@@ -2512,9 +2516,10 @@ def main(said):
     many = "--swarm" in said or close or by_bridge or detail or bool(covered) or bool(eyed)
     scene = empty_scene()
     frames = scene.frame_end
-    looping = facade == "hoops" and "--loop" in said
+    looping = (facade == "hoops" or headlights) and "--loop" in said
+    looped = COVER_LOOP if headlights else HOOPS_LOOP
     if looping:
-        frames = (HOOPS_LOOP + LOOP_BLEND) * FPS
+        frames = (looped + LOOP_BLEND) * FPS
     collection, members = import_water_strider()
     strider, upright = stand_up(members)
     dyneema(members)
@@ -2571,7 +2576,7 @@ def main(said):
         spacing, cluster = swarm(collection, [strider, upright] + made, centre, level, top, reach, close, along,
                                  feeding() if eyed else searching(SWARM) if headlights else SWARM,
                                  bool(eyed) or headlights,
-                                 LOOP_SECONDS if eyed == "loop" else None,
+                                 LOOP_SECONDS if eyed == "loop" else looped if looping else None,
                                  [(f - centre) * (SWARM_HEIGHT / (top - level)) for f in under],
                                  ENDS if ends else None, headlights)
         height, distance, eye, aside, drop = SWARM_HEIGHT, 4.0 * spacing, 3.4, 0.1, 0.14
@@ -2648,6 +2653,15 @@ def main(said):
             day = "-day" if "--day" in said else ""
             scene.render.filepath = os.path.join(ALF, f"swarm-eyes-{seen}{day}{suffix}.png")
             bpy.ops.render.render(write_still=True)
+        return
+    if view and looping:
+        at, look, lens, fstop = VIEWS[view](cluster, spacing, level)
+        scene.camera = aimed(scene, f"View {view}", Vector(at), look, lens, fstop)
+        if not preview:
+            loop_settings(scene)
+            scene.cycles.samples = COVER_SAMPLES
+        loop_movie(scene, preview, os.path.join(ALF, f"swarm-{view}-headlights-loop{suffix}.mp4"),
+                   COVER_LOOP, LOOP_BLEND)
         return
     if view:
         for seen in VIEWS if view == "all" else [view]:

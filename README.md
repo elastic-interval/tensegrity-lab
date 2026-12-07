@@ -116,6 +116,7 @@ Swarm of Water Striders:
     Blender -b --python scripts/water_strider.py -- --detail [--final]    # swarm-strider-detail.png
     Blender -b --python scripts/water_strider.py -- --view all [--final]  # swarm-quay, -across, -above, -among, -beside, -boat .png (or --view quay …)
     Blender -b --python scripts/water_strider.py -- --view above --headlights [--final]  # swarm-above-headlights.png: the same, each strider turned outward, searching, with its head lamps and its foot LEDs in its colour instead of the light under it
+    Blender -b --python scripts/water_strider.py -- --view above --headlights --loop [--final]  # swarm-above-headlights-loop.mp4: the cover, its water rippling, 4 s that loops unseen
     Blender -b --python scripts/water_strider.py -- --canopy all [--final] # swarm-canopy-cover.png, -street.png, swarm-canopy-movie.mp4 (12 s): a lycra hexagon stretched flat in a horizontal hoop over the swarm, lit from below, a passing boat's wake rocking it
     Blender -b --python scripts/facades.py                               # water-strider/facades/: CC0 Prinsengracht photos from Commons, straightened, for the eyed canal's house fronts
     Blender -b --python scripts/water_strider.py -- --eyes all [--final]  # swarm-eyes-<view>.png: five striders feeding by the bridge on a winter's night, each with two warm lamps in its head lighting pools on the water past its front legs and shielded LEDs at its feet lighting its legs
