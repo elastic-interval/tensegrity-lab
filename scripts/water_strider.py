@@ -116,6 +116,35 @@ CANOPY_SECONDS = 12
 # are sharp on the lycra.
 LED = 0.02
 
+# Eyed striders (--eyes): each with a small head at its body's front
+# (HEAD, its middle in metres from the strider's middle at the water line,
+# front +y; HEAD_SIZE across), two warm white lamps in it EYE_APART apart,
+# each shining EYE_BEAM wide onto the water at POOL (sideways, ahead), past
+# the front legs. FEEDERS of them on a hexagonal grid FEED_PITCH spacings
+# apart, each nudged up to FEED_JITTER off it and never nearer than
+# FEED_APART, turned at random and FLOCKING toward their neighbours; their
+# middle EYES_BEFORE_BRIDGE short of the bridge, the front ones near its
+# arch. The water is murkier (EYES_MURK) and thick with silt at the top
+# (EYES_FILM), so the pools and the beams below them show in it, and
+# calmer (EYES_WAVES), so the pools wobble without breaking up.
+HEAD = (0.0, 0.56, 1.24)
+HEAD_SIZE = (0.22, 0.16, 0.12)
+EYE_APART = 0.13
+EYE_RADIUS = 0.025
+EYE_POWER = 2000
+EYE_BEAM = math.radians(50)
+EYE_COLOUR = (1.0, 0.72, 0.42)
+POOL = (0.55, 1.55)
+FEEDERS = 5
+FEED_PITCH = 1.35
+FEED_JITTER = 0.15
+FEED_APART = 1.22
+FLOCKING = 0.35
+EYES_BEFORE_BRIDGE = 9.0
+EYES_MURK = 0.3
+EYES_FILM = 30.0
+EYES_WAVES = 0.04
+
 # Shadow Strider (--shadow): a facade along the east quay from FACADE_FROM to
 # FACADE_TO, its front FACADE_AT, or a scrim SCRIM_HEIGHT high on the quay;
 # the light on a pontoon at SHADOW_LIGHT (x, y from the strider's middle,
@@ -294,9 +323,11 @@ def bob(thing, rest=0.0, phase=0.0):
         d.expression = f"{amount}*sin(frame*{2 * math.pi / (seconds * FPS):.5f}+{phase * (index + 2):.3f})"
 
 
-def water(level, frames):
+def water(level, frames, density=0.2, film=0.0, waves=0.08):
     """The canal's water between its quay walls, rippling, murky and
-    silted, running on past the bridge to the houses at its end."""
+    silted, running on past the bridge to the houses at its end; with a
+    `film`, its top few centimetres thick with silt, so light shone down on
+    it makes a pool."""
     bpy.ops.mesh.primitive_plane_add(size=1, location=(0, 0, level))
     surface = bpy.context.object
     surface.name = "Canal surface"
@@ -307,7 +338,7 @@ def water(level, frames):
     ocean.repeat_y = 5
     ocean.resolution = 14
     ocean.wind_velocity = 1.5
-    ocean.wave_scale = 0.08
+    ocean.wave_scale = waves
     ocean.choppiness = 0.2
     ocean.time = 0.0
     ocean.keyframe_insert("time", frame=1)
@@ -324,21 +355,26 @@ def water(level, frames):
         **{"Transmission Weight": 1.0, "IOR": 1.333}))
 
     length = CANAL_TO - CANAL_FROM
-    bpy.ops.mesh.primitive_cube_add(size=1, location=(0, (CANAL_FROM + CANAL_TO) / 2, level - 1.35))
-    murk = bpy.context.object
-    murk.name = "Murk"
-    murk.scale = (2 * CANAL, length, 2.5)
-    m = bpy.data.materials.new("Canal murk")
-    m.use_nodes = True
-    nodes, links = m.node_tree.nodes, m.node_tree.links
-    nodes.remove(nodes["Principled BSDF"])
-    volume = nodes.new("ShaderNodeVolumePrincipled")
-    volume.inputs["Color"].default_value = (0.35, 0.55, 0.45, 1)
-    volume.inputs["Density"].default_value = 0.2
-    volume.inputs["Anisotropy"].default_value = 0.45
-    volume.inputs["Absorption Color"].default_value = (0.25, 0.4, 0.3, 1)
-    links.new(volume.outputs["Volume"], nodes["Material Output"].inputs["Volume"])
-    murk.data.materials.append(m)
+    layers = [("Murk", level - 1.35, 2.5, density, (0.35, 0.55, 0.45), (0.25, 0.4, 0.3), 0.45)]
+    if film:
+        layers[0] = ("Murk", level - 1.34, 2.52, density, (0.35, 0.55, 0.45), (0.25, 0.4, 0.3), 0.45)
+        layers.append(("Film", level - 0.05, 0.06, film, (0.9, 0.78, 0.6), (0.8, 0.7, 0.55), 0.3))
+    for name, middle, height, thick, colour, absorbing, forward in layers:
+        bpy.ops.mesh.primitive_cube_add(size=1, location=(0, (CANAL_FROM + CANAL_TO) / 2, middle))
+        murk = bpy.context.object
+        murk.name = name
+        murk.scale = (2 * CANAL, length, height)
+        m = bpy.data.materials.new(f"Canal {name.lower()}")
+        m.use_nodes = True
+        nodes, links = m.node_tree.nodes, m.node_tree.links
+        nodes.remove(nodes["Principled BSDF"])
+        volume = nodes.new("ShaderNodeVolumePrincipled")
+        volume.inputs["Color"].default_value = (*colour, 1)
+        volume.inputs["Density"].default_value = thick
+        volume.inputs["Anisotropy"].default_value = forward
+        volume.inputs["Absorption Color"].default_value = (*absorbing, 1)
+        links.new(volume.outputs["Volume"], nodes["Material Output"].inputs["Volume"])
+        murk.data.materials.append(m)
 
     bpy.ops.mesh.primitive_plane_add(size=240, location=(0, 30, level - 2.6))
     bed = bpy.context.object
@@ -832,10 +868,11 @@ def underwater_lights(level, under, top):
         uplight(at, target, color, name, UPLIGHT * intensity)
 
 
-def swarm(collection, objects, centre, level, top, reach, close, along=None):
+def swarm(collection, objects, centre, level, top, reach, close, along=None, layout=SWARM, eyed=False):
     """Small striders floating in a loose cluster, each an instance of the
     one built, turned its own way, bobbing in its own time, with one
-    coloured light under its middle. Close up, the cluster floats near the
+    coloured light under its middle, or eyes on its head shining down
+    ahead of it. Close up, the cluster floats near the
     east quay, so the quay and its bollards stand beside it for scale."""
     for o in objects:
         collection.objects.link(o)
@@ -848,7 +885,7 @@ def swarm(collection, objects, centre, level, top, reach, close, along=None):
         centre = centre + Vector((CANAL - 1.7 * spacing - reach * scale - 0.8 - centre.x, 0, 0))
     if along is not None:
         centre = Vector((centre.x, along, centre.z))
-    for i, (u, v, turn) in enumerate(SWARM):
+    for i, (u, v, turn) in enumerate(layout):
         x, y = centre.x + u * spacing, centre.y + v * spacing
         one = bpy.data.objects.new(f"Strider {i + 1}", None)
         one.instance_type = 'COLLECTION'
@@ -858,6 +895,9 @@ def swarm(collection, objects, centre, level, top, reach, close, along=None):
         bpy.context.scene.collection.objects.link(one)
         bob(one, level, phase=i * 1.7)
         one.driver_add("rotation_euler", 2).driver.expression = f"{math.radians(turn):.4f}"
+        if eyed:
+            eyes(one, scale, i)
+            continue
         color, name = SWARM_COLOURS[i % len(SWARM_COLOURS)]
         uplight(Vector((x, y, level - LIGHT_DEPTH)), Vector((x, y, level + SWARM_HEIGHT * 0.6)),
                 color, f"{name} {i + 1}", SWARM_LIGHT, lens_radius=0.04)
@@ -866,6 +906,84 @@ def swarm(collection, objects, centre, level, top, reach, close, along=None):
 
 def strider_places(cluster, spacing):
     return [Vector((cluster.x + u * spacing, cluster.y + v * spacing, cluster.z)) for u, v, _ in SWARM]
+
+
+def feeding(count=FEEDERS):
+    """Where each eyed strider floats, in spacings, and its turn: on a
+    hexagonal grid round the middle, each nudged off it a little, so the
+    spacing is uneven but none come close enough to touch whichever way
+    they turn; each turned at random, then a little toward its
+    neighbours, so some feed together."""
+    rnd = random.Random(SEED + 7)
+    grid = sorted(((a + b / 2) * FEED_PITCH, b * FEED_PITCH * math.sqrt(3) / 2)
+                  for a in range(-4, 5) for b in range(-4, 5))
+    grid.sort(key=lambda p: math.hypot(p[0] / 1.3, p[1]))
+    places = []
+    for u, v in grid:
+        if len(places) == count:
+            break
+        for _ in range(20):
+            p = (u + rnd.uniform(-FEED_JITTER, FEED_JITTER), v + rnd.uniform(-FEED_JITTER, FEED_JITTER))
+            if all(math.hypot(p[0] - q[0], p[1] - q[1]) >= FEED_APART for q in places):
+                places.append(p)
+                break
+    own = [rnd.uniform(-math.pi, math.pi) for _ in places]
+    turns = []
+    for i, (u, v) in enumerate(places):
+        sx, sy = math.sin(own[i]), math.cos(own[i])
+        for j, (p, q) in enumerate(places):
+            if j != i and math.hypot(p - u, q - v) < 1.6 * FEED_PITCH:
+                sx += FLOCKING * math.sin(own[j])
+                sy += FLOCKING * math.cos(own[j])
+        turns.append(math.degrees(math.atan2(sx, sy)))
+    return tuple((u, v, t) for (u, v), t in zip(places, turns))
+
+
+def eye_aims():
+    """Each eye's place on the head and the point on the water it aims at,
+    in metres from the strider's middle at the water line, its front +y."""
+    return [(Vector((side * EYE_APART / 2, HEAD[1] + 0.05, HEAD[2] - 0.02)),
+             Vector((side * POOL[0], POOL[1], 0.0))) for side in (-1, 1)]
+
+
+def eyes(one, scale, index):
+    """A small dark head at the front of the body, with two warm white
+    lamps in it shining forward and down onto the water ahead of the front
+    legs, so the legs stand in their light and shadow the pools."""
+    shell = bpy.data.materials.get("Head") or material("Head", (0.02, 0.02, 0.022), metallic=0.6, roughness=0.35)
+    lens = bpy.data.materials.get("Eye") or glowing("Eye", EYE_COLOUR, 60.0)
+
+    def hang(o, at):
+        o.parent = one
+        o.location = at / scale
+        o.scale = (1 / scale,) * 3
+
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=24, ring_count=12, radius=1.0)
+    head = bpy.context.object
+    head.name = f"Head {index + 1}"
+    head.scale = Vector(HEAD_SIZE) / 2 / scale
+    head.data.materials.append(shell)
+    bpy.ops.object.shade_smooth()
+    head.parent = one
+    head.location = Vector(HEAD) / scale
+    for k, (at, aim) in enumerate(eye_aims()):
+        turn = (aim - at).to_track_quat('-Z', 'Y').to_euler()
+        bpy.ops.mesh.primitive_circle_add(radius=EYE_RADIUS, vertices=20, fill_type='NGON')
+        disc = bpy.context.object
+        disc.name = f"Eye {index + 1}{'LR'[k]}"
+        disc.data.materials.append(lens)
+        hang(disc, at + (aim - at).normalized() * 0.005)
+        disc.rotation_euler = turn
+        spot = bpy.data.lights.new(f"Eye {index + 1}{'LR'[k]}", 'SPOT')
+        spot.energy = EYE_POWER
+        spot.color = EYE_COLOUR
+        spot.spot_size = EYE_BEAM
+        spot.spot_blend = 0.3
+        spot.shadow_soft_size = EYE_RADIUS
+        light = bpy.data.objects.new(spot.name, spot)
+        bpy.context.scene.collection.objects.link(light)
+        hang(light, at + (aim - at).normalized() * 0.01)
+        light.rotation_euler = turn
 
 
 def lycra(name, through):
@@ -1452,6 +1570,36 @@ VIEWS = {
 }
 
 
+def close_to_one(c, s, w):
+    """Ahead of one strider and to its side, low over the water, looking
+    at its head and the pools under it: the strider whose such place is
+    clearest of the others."""
+    places = [Vector((c.x + u * s, c.y + v * s, w)) for u, v, _ in feeding()]
+    best = None
+    for p, (_, _, turn) in zip(places, feeding()):
+        spin = Matrix.Rotation(math.radians(turn), 3, 'Z')
+        at = p + spin @ Vector((1.3, 3.1, 1.9))
+        room = min((at - q).length for q in places if q is not p)
+        if best is None or room > best[0]:
+            best = (room, at, p + spin @ Vector((0.0, 1.0, 0.5)))
+    return best[1], best[2], 28, 5.6
+
+
+# Views of the eyed swarm (--eyes), from the cluster's middle `c`, the
+# striders' spacing `s` and the water level `w`.
+EYES_VIEWS = {
+    # From the east quay among the onlookers, the swarm feeding in front
+    # of the bridge, its front ones by the arch.
+    "wide": lambda c, s, w: ((CANAL + 1.5, c.y - 10.0, w + QUAY_HEIGHT + 1.65),
+                             Vector((c.x - 0.2 * s, c.y + 0.6 * s, w + 0.2)), 30, None),
+    # From the bridge's parapet, looking down on the pools and the legs'
+    # shadows in them.
+    "bridge": lambda c, s, w: ((c.x - 1.5, BRIDGE_AT - 4.3, w + max(4.4, BRIDGE_HEIGHT + 1.4) + 1.6),
+                               Vector((c.x + 0.2 * s, c.y - 0.4 * s, w)), 20, None),
+    "close": close_to_one,
+}
+
+
 def detail_camera(scene, level, cluster, spacing):
     """Low over the water a few paces from the swarm's nearest strider, its
     float and the light under it in view, the others behind."""
@@ -1479,6 +1627,7 @@ CABLE_INK = (0.85, 0.12, 0.05, 1.0)
 FLOAT_INK = (0.55, 0.55, 0.55, 1.0)
 WATER_INK = (0.82, 0.9, 0.97, 1.0)
 WATER_LINE = (0.35, 0.6, 0.9, 1.0)
+BEAM_INK = (0.85, 0.5, 0.0, 1.0)
 
 
 class Sheet:
@@ -1675,16 +1824,100 @@ def strider_sheet(scene, collection, low, high, scale, title, path):
     sheet.render(scene, path)
 
 
-def swarm_sheet(scene, collection, low, high, scale, spacing, path):
+def pool_outline(at, aim, steps=48):
+    """Where the edge of a lamp's beam from `at` toward `aim` meets the
+    water; edge rays that never reach it are left out."""
+    axis = (aim - at).normalized()
+    across = axis.cross(Vector((0, 0, 1))).normalized()
+    up = across.cross(axis)
+    half = EYE_BEAM / 2
+    hits = []
+    for k in range(steps):
+        a = 2 * math.pi * k / steps
+        ray = axis * math.cos(half) + (across * math.cos(a) + up * math.sin(a)) * math.sin(half)
+        if ray.z < -0.05:
+            hits.append(at + ray * (-at.z / ray.z))
+    return hits
+
+
+def ellipse(sheet, middle, radii, colour, steps=32):
+    ring = [Vector((middle[0] + radii[0] * math.cos(2 * math.pi * k / steps),
+                    middle[1] + radii[1] * math.sin(2 * math.pi * k / steps))) for k in range(steps + 1)]
+    for a, b in zip(ring, ring[1:]):
+        sheet.bar(a, b, colour=colour)
+
+
+def eyes_sheet(scene, collection, low, high, scale, path):
+    """One eyed strider, from the side and from above, its front to the
+    right: the head and its two lamps, each beam's edges down to the
+    water and its pool there, how high the lamps are and how they aim."""
+    size = max(high - low)
+    sheet = Sheet(size)
+    ink_strider(collection, scale, size / 900)
+    gap = 0.45 * size
+    plan_z = low.z - gap - high.x
+    instance(collection, "Side view", (0, 0), -90, scale, plan=False)
+    instance(collection, "Top view", (0, plan_z), -90, scale, plan=True)
+    span = size * 0.1
+    reach_y = max(p.y for at, aim in eye_aims() for p in pool_outline(at, aim))
+    sheet.bar((low.y - span, 0), (reach_y + span, 0), width=size * 0.003, colour=WATER_LINE)
+    sheet.text((low.y - span, size * 0.03), "water line", size=size * 0.025, align='LEFT', colour=WATER_LINE)
+    head = Vector(HEAD)
+    ellipse(sheet, (head.y, head.z), (HEAD_SIZE[1] / 2, HEAD_SIZE[2] / 2), INK)
+    ellipse(sheet, (head.y, plan_z), (HEAD_SIZE[1] / 2, HEAD_SIZE[0] / 2), INK)
+    for at, aim in eye_aims():
+        hits = pool_outline(at, aim)
+        near = min(hits, key=lambda p: p.y)
+        far = max(hits, key=lambda p: p.y)
+        for edge in (near, far):
+            sheet.bar((at.y, at.z), (edge.y, 0), colour=BEAM_INK)
+        sheet.bar((at.y, at.z), (aim.y, 0), width=size * 0.002, colour=BEAM_INK)
+        outline = [Vector((p.y, plan_z - p.x)) for p in hits] + [Vector((hits[0].y, plan_z - hits[0].x))]
+        for a, b in zip(outline, outline[1:]):
+            sheet.bar(a, b, colour=BEAM_INK)
+        sheet.bar((at.y, plan_z - at.x), (aim.y, plan_z - aim.x), width=size * 0.002, colour=BEAM_INK)
+        ellipse(sheet, (at.y, plan_z - at.x), (EYE_RADIUS, EYE_RADIUS), BEAM_INK, steps=12)
+    at, aim = eye_aims()[1]
+    drop = math.degrees(math.atan2(at.z - aim.z, (aim - at).xy.length))
+    outward = math.degrees(math.atan2(aim.x - at.x, aim.y - at.y))
+    left = low.y - span
+    sheet.dimension((left, 0), (left, at.z), f"{at.z:.2f} m", (-2.2, 0))
+    sheet.text((head.y + 0.12 * size, head.z + 0.1 * size), "head with two lamps (eyes)", size=size * 0.03, align='LEFT')
+    sheet.text((reach_y + 1.5 * span, 0.08 * size),
+               f"each lamp aimed {drop:.0f}° down\nand {outward:.0f}° outward,\n{math.degrees(EYE_BEAM):.0f}° beam, warm white",
+               size=size * 0.03, align='LEFT', colour=BEAM_INK)
+    sheet.text((reach_y + 1.5 * span, plan_z),
+               f"the pools on the water,\nreaching {reach_y - high.y:.1f} m past the front floats;\nthe front legs stand in the beams",
+               size=size * 0.03, align='LEFT', colour=BEAM_INK)
+    sheet.text((left - 0.25 * size, high.z * 0.5), "side", align='RIGHT')
+    sheet.text((left - 0.25 * size, plan_z), "top", align='RIGHT')
+    sheet.text((0.5, high.z + size * 0.22), "One small Water Strider with its eyes", size=size * 0.06)
+    sheet.text((0.5, high.z + size * 0.12),
+               f"{high.z:.2f} m high, {high.y - low.y:.2f} m long; the front is to the right", size=size * 0.035)
+    sheet.scale_bar((left, plan_z + low.x - 0.25 * size), nice(size))
+    print(f"Eyes: {at.z:.2f} m above the water, aimed {drop:.1f}° down, {outward:.1f}° outward, "
+          f"pool reaching {reach_y:.2f} m ahead of the middle")
+    sheet.render(scene, path)
+
+
+def swarm_sheet(scene, collection, low, high, scale, spacing, path, layout=SWARM):
     """The swarm from above on its stretch of canal: each strider where it
-    floats, turned its way, the distance from each to its nearest, the
-    whole cluster's length and width."""
+    floats, turned its way (an arrow showing which way an eyed one faces),
+    the distance from each to its nearest, the whole cluster's length and
+    width."""
     size = 4 * spacing
     sheet = Sheet(size)
     ink_strider(collection, scale, size / 1200)
-    places = [(u * spacing, v * spacing, turn) for u, v, turn in SWARM]
+    places = [(u * spacing, v * spacing, turn) for u, v, turn in layout]
     for i, (x, z, turn) in enumerate(places):
         instance(collection, f"Strider {i + 1}", (x, z), turn, scale, plan=True)
+        if layout is not SWARM:
+            ahead = Vector((-math.sin(math.radians(turn)), math.cos(math.radians(turn))))
+            tip = Vector((x, z)) + ahead * 0.75 * spacing
+            sheet.bar((x, z), tip, width=size * 0.006, colour=BEAM_INK)
+            for wing in (150, -150):
+                back = Matrix.Rotation(math.radians(wing), 2) @ ahead
+                sheet.bar(tip, tip + back * 0.18 * spacing, width=size * 0.006, colour=BEAM_INK)
     reach = max(abs(c) for c in (low.x, low.y, high.x, high.y))
     xs = [x for x, _, _ in places]
     zs = [z for _, z, _ in places]
@@ -1711,6 +1944,9 @@ def swarm_sheet(scene, collection, low, high, scale, spacing, path):
     sheet.text(((x0 + x1) / 2, z1 + 0.13 * size),
                f"{len(places)} striders, each {high.z:.2f} m high and {high.y - low.y:.2f} × {high.x - low.x:.2f} m, "
                f"each {min(apart):.1f} to {max(apart):.1f} m from the nearest; the canal runs up the page", size=size * 0.03)
+    if layout is not SWARM:
+        sheet.text(((x0 + x1) / 2, z1 + 0.07 * size),
+                   "arrows: the way each faces, its eyes lighting the water ahead", size=size * 0.03, colour=BEAM_INK)
     sheet.scale_bar((x0, z0 - 0.3 * size), nice(size))
     print(f"Swarm: {len(places)} striders, each {min(apart):.2f} to {max(apart):.2f} m from its nearest, "
           f"the cluster {x1 - x0:.1f} × {z1 - z0:.1f} m")
@@ -1766,10 +2002,11 @@ def main(said):
     alf = facade or by_bridge or detail or schematic
     view = option(said, "--view", None)
     covered = option(said, "--canopy", None)
-    alf = alf or view or covered
+    eyed = option(said, "--eyes", None)
+    alf = alf or view or covered or eyed
     preview = "--preview" in said or (alf and not final)
     close = "--close" in said or bool(view)
-    many = "--swarm" in said or close or by_bridge or detail or bool(covered)
+    many = "--swarm" in said or close or by_bridge or detail or bool(covered) or bool(eyed)
     scene = empty_scene()
     frames = scene.frame_end
     collection, members = import_water_strider()
@@ -1787,7 +2024,16 @@ def main(said):
         low, high = extent(members, made, centre, level, 1.0)
         gather(collection, [strider, upright] + made, centre, level)
         scene.render.resolution_x, scene.render.resolution_y = 1920, 1080
-        if many:
+        if eyed:
+            scale = SWARM_HEIGHT / (top - level)
+            eyes_sheet(scene, collection, low * scale, high * scale, scale,
+                       os.path.join(ALF, "swarm-eyes-schematic-strider.png"))
+            for o in list(bpy.data.objects):
+                if o.name.split(".")[0] in ("Ink", "Label", "Sheet camera", "Side view", "Top view"):
+                    bpy.data.objects.remove(o, do_unlink=True)
+            swarm_sheet(scene, collection, low * scale, high * scale, scale, 1.7 * reach * scale,
+                        os.path.join(ALF, "swarm-eyes-schematic-layout.png"), feeding())
+        elif many:
             scale = SWARM_HEIGHT / (top - level)
             strider_sheet(scene, collection, low * scale, high * scale, scale, "One small Water Strider",
                           os.path.join(ALF, "swarm-schematic-strider.png"))
@@ -1800,7 +2046,7 @@ def main(said):
             strider_sheet(scene, collection, low, high, 1.0, "Shadow Strider",
                           os.path.join(ALF, "shadow-strider-schematic.png"))
         return
-    water(level, frames)
+    water(level, frames, *((EYES_MURK, EYES_FILM, EYES_WAVES) if eyed else (0.2, 0.0, 0.08)))
     quays(level)
     houses(level)
     lamps(level)
@@ -1810,8 +2056,9 @@ def main(said):
     bridge(level, float(option(said, "--bridge-span", BRIDGE_SPAN)),
            float(option(said, "--bridge-height", BRIDGE_HEIGHT)))
     if many:
-        along = BRIDGE_AT - SWARM_BEFORE_BRIDGE if by_bridge else None
-        spacing, cluster = swarm(collection, [strider, upright] + made, centre, level, top, reach, close, along)
+        along = BRIDGE_AT - EYES_BEFORE_BRIDGE if eyed else BRIDGE_AT - SWARM_BEFORE_BRIDGE if by_bridge else None
+        spacing, cluster = swarm(collection, [strider, upright] + made, centre, level, top, reach, close, along,
+                                 feeding() if eyed else SWARM, bool(eyed))
         height, distance, eye, aside, drop = SWARM_HEIGHT, 4.0 * spacing, 3.4, 0.1, 0.14
         if covered:
             canopy(level, cluster, spacing, reach * SWARM_HEIGHT / (top - level))
@@ -1856,6 +2103,14 @@ def main(said):
                 continue
             scene.frame_set(1 + int(CANOPY_SECONDS * FPS * (0.55 if seen == "cover" else 0.0)))
             scene.render.filepath = os.path.join(ALF, f"swarm-canopy-{seen}{suffix}.png")
+            bpy.ops.render.render(write_still=True)
+        return
+    if eyed:
+        for seen in EYES_VIEWS if eyed == "all" else [eyed]:
+            at, look, lens, fstop = EYES_VIEWS[seen](cluster, spacing, level)
+            scene.camera = aimed(scene, f"Eyes {seen}", Vector(at), look, lens, fstop)
+            scene.frame_set(1)
+            scene.render.filepath = os.path.join(ALF, f"swarm-eyes-{seen}{suffix}.png")
             bpy.ops.render.render(write_still=True)
         return
     if view:

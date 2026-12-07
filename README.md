@@ -115,6 +115,8 @@ Swarm of Water Striders:
     Blender -b --python scripts/water_strider.py -- --detail [--final]    # swarm-strider-detail.png
     Blender -b --python scripts/water_strider.py -- --view all [--final]  # swarm-quay, -across, -above, -among, -beside, -boat .png (or --view quay …)
     Blender -b --python scripts/water_strider.py -- --canopy all [--final] # swarm-canopy-cover.png, -street.png, swarm-canopy-movie.mp4 (12 s): a lycra hexagon stretched flat in a horizontal hoop over the swarm, lit from below, a passing boat's wake rocking it
+    Blender -b --python scripts/water_strider.py -- --eyes all [--final]  # swarm-eyes-wide.png, -bridge.png, -close.png: five striders feeding by the bridge, each with two warm lamps in its head lighting pools on the water past its front legs
+    Blender -b --python scripts/water_strider.py -- --schematic --eyes all  # swarm-eyes-schematic-strider.png (lamps and beams), -layout.png (headings as arrows)
 
 `--bridge-span` is the arch's width at the water and `--bridge-height` its clearance at the crown, in metres.
 
