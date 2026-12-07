@@ -118,7 +118,7 @@ Swarm of Water Striders:
     Blender -b --python scripts/facades.py                               # water-strider/facades/: CC0 Prinsengracht photos from Commons, straightened, for the eyed canal's house fronts
     Blender -b --python scripts/water_strider.py -- --eyes all [--final]  # swarm-eyes-<view>.png: five striders feeding by the bridge on a winter's night, each with two warm lamps in its head lighting pools on the water past its front legs and shielded LEDs at its feet lighting its legs
     Blender -b --python scripts/water_strider.py -- --eyes bridge,across,low [--final]  # some of the views: wide, bridge, close, quay, low, across
-    Blender -b --python scripts/water_strider.py -- --eyes loop [--final] # swarm-eyes-loop.mp4: 10 s from the bridge that loops unseen, its last 2 s faded into its first
+    Blender -b --python scripts/water_strider.py -- --eyes loop [--final] # swarm-eyes-loop.mp4: 5 s from the bridge that loops unseen, its last second faded into its first
     Blender -b --python scripts/water_strider.py -- --schematic --eyes all  # swarm-eyes-schematic-strider.png (lamps and beams), -layout.png (headings as arrows)
 
 `--bridge-span` is the arch's width at the water and `--bridge-height` its clearance at the crown, in metres.

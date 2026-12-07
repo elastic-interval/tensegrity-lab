@@ -154,8 +154,8 @@ EYES_FILM = 30.0
 EYES_WAVES = 0.04
 # The eyed swarm's loop (--eyes loop): its length, and how long its end
 # is faded into its start so the water, which never repeats, seems to.
-LOOP_SECONDS = 10
-LOOP_BLEND = 2
+LOOP_SECONDS = 5
+LOOP_BLEND = 1
 LOOP_VIEW = "bridge"
 # Rendered faster than a still, as moving water hides what a still shows:
 # its size, samples (denoised) and light bounces.
