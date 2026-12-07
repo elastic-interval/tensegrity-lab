@@ -157,6 +157,11 @@ EYES_WAVES = 0.04
 LOOP_SECONDS = 10
 LOOP_BLEND = 2
 LOOP_VIEW = "bridge"
+# Rendered faster than a still, as moving water hides what a still shows:
+# its size, samples (denoised) and light bounces.
+LOOP_SIZE = (1280, 720)
+LOOP_SAMPLES = 64
+LOOP_BOUNCES = 6
 # How much the canal's own lights, its street lamps, bridge bulbs,
 # windows and sky, are turned down (and the moon put out, its glint
 # a hard white patch among the pools) around the eyed swarm.
@@ -1943,6 +1948,7 @@ FLOAT_INK = (0.55, 0.55, 0.55, 1.0)
 WATER_INK = (0.82, 0.9, 0.97, 1.0)
 WATER_LINE = (0.35, 0.6, 0.9, 1.0)
 BEAM_INK = (0.85, 0.5, 0.0, 1.0)
+LED_INK = (0.0, 0.55, 0.25, 1.0)
 
 
 class Sheet:
@@ -2162,10 +2168,11 @@ def ellipse(sheet, middle, radii, colour, steps=32):
         sheet.bar(a, b, colour=colour)
 
 
-def eyes_sheet(scene, collection, low, high, scale, path):
+def eyes_sheet(scene, collection, low, high, scale, path, feet_at=()):
     """One eyed strider, from the side and from above, its front to the
     right: the head and its two lamps, each beam's edges down to the
-    water and its pool there, how high the lamps are and how they aim."""
+    water and its pool there, how high the lamps are and how they aim;
+    and the shielded LED at each foot with its beam up the leg."""
     size = max(high - low)
     sheet = Sheet(size)
     ink_strider(collection, scale, size / 900)
@@ -2192,6 +2199,20 @@ def eyes_sheet(scene, collection, low, high, scale, path):
             sheet.bar(a, b, colour=BEAM_INK)
         sheet.bar((at.y, plan_z - at.x), (aim.y, plan_z - aim.x), width=size * 0.002, colour=BEAM_INK)
         ellipse(sheet, (at.y, plan_z - at.x), (EYE_RADIUS, EYE_RADIUS), BEAM_INK, steps=12)
+    torso = Vector((0, 0, FOOT_AIM * SWARM_HEIGHT))
+    for foot in feet_at:
+        led = foot + Vector((0, 0, 0.03))
+        for flat in (lambda p: Vector((p.y, p.z)), lambda p: Vector((p.y, plan_z - p.x))):
+            a, b = flat(led), flat(torso)
+            way = b - a
+            if way.length < 1e-6:
+                continue
+            for turn in (-FOOT_BEAM / 2, FOOT_BEAM / 2):
+                edge = Vector((way.x * math.cos(turn) - way.y * math.sin(turn),
+                               way.x * math.sin(turn) + way.y * math.cos(turn)))
+                sheet.bar(a, a + edge * 0.9, colour=LED_INK)
+            sheet.bar(a, b, width=size * 0.002, colour=LED_INK)
+            ellipse(sheet, a, (0.025, 0.025), LED_INK, steps=12)
     at, aim = eye_aims()[1]
     drop = math.degrees(math.atan2(at.z - aim.z, (aim - at).xy.length))
     outward = math.degrees(math.atan2(aim.x - at.x, aim.y - at.y))
@@ -2204,9 +2225,14 @@ def eyes_sheet(scene, collection, low, high, scale, path):
     sheet.text((reach_y + 1.5 * span, plan_z),
                f"the pools on the water,\nreaching {reach_y - high.y:.1f} m past the front floats;\nthe front legs stand in the beams",
                size=size * 0.03, align='LEFT', colour=BEAM_INK)
+    if feet_at:
+        rear = min(feet_at, key=lambda f: f.y)
+        sheet.text((rear.y - 0.05 * size, -0.12 * size),
+                   f"a shielded LED at each foot, {math.degrees(FOOT_BEAM):.0f}° beam,\naimed up its leg at the torso, white",
+                   size=size * 0.03, align='LEFT', colour=LED_INK)
     sheet.text((left - 0.25 * size, high.z * 0.5), "side", align='RIGHT')
     sheet.text((left - 0.25 * size, plan_z), "top", align='RIGHT')
-    sheet.text((0.5, high.z + size * 0.22), "One small Water Strider with its eyes", size=size * 0.06)
+    sheet.text((0.5, high.z + size * 0.22), "One small Water Strider with its eyes and foot LEDs", size=size * 0.06)
     sheet.text((0.5, high.z + size * 0.12),
                f"{high.z:.2f} m high, {high.y - low.y:.2f} m long; the front is to the right", size=size * 0.035)
     sheet.scale_bar((left, plan_z + low.x - 0.25 * size), nice(size))
@@ -2305,6 +2331,14 @@ def loop_movie(scene, preview, path, seconds, blend):
                     "-c:v", "libx264", "-crf", "18", "-r", f"{FPS}", path], check=True)
 
 
+def loop_settings(scene):
+    """The loop's own render settings, beyond the final ones."""
+    scene.render.resolution_x, scene.render.resolution_y = LOOP_SIZE
+    scene.cycles.samples = LOOP_SAMPLES
+    scene.cycles.max_bounces = LOOP_BOUNCES
+    scene.cycles.transmission_bounces = LOOP_BOUNCES
+
+
 def render_settings(scene, preview):
     scene.render.engine = 'CYCLES'
     try:
@@ -2366,7 +2400,8 @@ def main(said):
         if eyed:
             scale = SWARM_HEIGHT / (top - level)
             eyes_sheet(scene, collection, low * scale, high * scale, scale,
-                       os.path.join(ALF, "swarm-eyes-schematic-strider.png"))
+                       os.path.join(ALF, "swarm-eyes-schematic-strider.png"),
+                       [(f - centre) * scale for f in under])
             for o in list(bpy.data.objects):
                 if o.name.split(".")[0] in ("Ink", "Label", "Sheet camera", "Side view", "Top view"):
                     bpy.data.objects.remove(o, do_unlink=True)
@@ -2455,6 +2490,8 @@ def main(said):
     if eyed == "loop":
         at, look, lens, fstop = EYES_VIEWS[LOOP_VIEW](cluster, spacing, level)
         scene.camera = aimed(scene, "Eyes loop", Vector(at), look, lens, fstop)
+        if not preview:
+            loop_settings(scene)
         loop_movie(scene, preview, os.path.join(ALF, f"swarm-eyes-loop{suffix}.mp4"), LOOP_SECONDS, LOOP_BLEND)
         return
     if eyed:
