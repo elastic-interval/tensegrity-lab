@@ -128,9 +128,9 @@ LED = 0.02
 # (EYES_FILM), so the pools and the beams below them show in it, and
 # calmer (EYES_WAVES), so the pools wobble without breaking up.
 HEAD = (0.0, 0.56, 1.24)
-HEAD_SIZE = (0.22, 0.16, 0.12)
-EYE_APART = 0.13
-EYE_RADIUS = 0.025
+HEAD_SIZE = (0.28, 0.2, 0.15)
+EYE_APART = 0.14
+EYE_RADIUS = 0.035
 EYE_POWER = 2000
 EYE_BEAM = math.radians(50)
 EYE_COLOUR = (1.0, 0.72, 0.42)
@@ -141,12 +141,12 @@ FEED_JITTER = 0.15
 FEED_APART = 1.22
 FLOCKING = 0.35
 EYES_BEFORE_BRIDGE = 11.5
-# Small white LEDs at the eyed striders' feet, each shielded in a short
-# dark tube like a flashlight, shining up the leg at the torso, as on Open
-# Claw as built: how strong, how wide, and how high on the strider (of
-# its height) they aim.
-FOOT_POWER = 80
-FOOT_BEAM = math.radians(28)
+# Small LEDs at the eyed striders' feet, white or each strider's colour,
+# each shielded in a short dark tube like a flashlight, shining up the leg
+# at the torso, as on Open Claw as built: how strong, how wide, and how
+# high on the strider (of its height) they aim.
+FOOT_POWER = 400
+FOOT_BEAM = math.radians(40)
 FOOT_COLOUR = (1.0, 0.93, 0.85)
 FOOT_AIM = 0.6
 # With --eyes ends: a narrower canal, its bridge's arch narrower too, and
@@ -1047,7 +1047,7 @@ def feeding(count=FEEDERS):
 def eye_aims():
     """Each eye's place on the head and the point on the water it aims at,
     in metres from the strider's middle at the water line, its front +y."""
-    return [(Vector((side * EYE_APART / 2, HEAD[1] + 0.05, HEAD[2] - 0.02)),
+    return [(Vector((side * EYE_APART / 2, HEAD[1] + HEAD_SIZE[1] / 2 - 0.02, HEAD[2] - 0.02)),
              Vector((side * POOL[0], POOL[1], 0.0))) for side in (-1, 1)]
 
 
@@ -1057,10 +1057,12 @@ def brightness(colour):
 
 
 def eyes(one, scale, index, feet_at=(), colour=None):
-    """A small dark head at the front of the body, with two warm white
-    lamps in it shining forward and down onto the water ahead of the front
-    legs, so the legs stand in their light and shadow the pools."""
-    shell = bpy.data.materials.get("Head") or material("Head", (0.02, 0.02, 0.022), metallic=0.6, roughness=0.35)
+    """A small pale head at the front of the body, with two warm white
+    lamps standing out of it in short housings, shining forward and down
+    onto the water ahead of the front legs, so the legs stand in their
+    light and shadow the pools."""
+    shell = bpy.data.materials.get("Head") or material("Head", (0.55, 0.56, 0.58), metallic=0.8, roughness=0.3)
+    dark = bpy.data.materials.get("Housing") or material("Housing", (0.02, 0.02, 0.022), metallic=0.6, roughness=0.35)
     lens = bpy.data.materials.get("Eye") or glowing("Eye", EYE_COLOUR, 60.0)
 
     def hang(o, at):
@@ -1078,11 +1080,18 @@ def eyes(one, scale, index, feet_at=(), colour=None):
     head.location = Vector(HEAD) / scale
     for k, (at, aim) in enumerate(eye_aims()):
         turn = (aim - at).to_track_quat('-Z', 'Y').to_euler()
+        ahead = (aim - at).normalized()
+        bpy.ops.mesh.primitive_cylinder_add(vertices=20, radius=EYE_RADIUS + 0.008, depth=0.07)
+        housing = bpy.context.object
+        housing.name = f"Eye housing {index + 1}{'LR'[k]}"
+        housing.data.materials.append(shell)
+        hang(housing, at + ahead * 0.005)
+        housing.rotation_euler = turn
         bpy.ops.mesh.primitive_circle_add(radius=EYE_RADIUS, vertices=20, fill_type='NGON')
         disc = bpy.context.object
         disc.name = f"Eye {index + 1}{'LR'[k]}"
         disc.data.materials.append(lens)
-        hang(disc, at + (aim - at).normalized() * 0.005)
+        hang(disc, at + ahead * 0.041)
         disc.rotation_euler = turn
         spot = bpy.data.lights.new(f"Eye {index + 1}{'LR'[k]}", 'SPOT')
         spot.energy = EYE_POWER
@@ -1092,12 +1101,12 @@ def eyes(one, scale, index, feet_at=(), colour=None):
         spot.shadow_soft_size = EYE_RADIUS
         light = bpy.data.objects.new(spot.name, spot)
         bpy.context.scene.collection.objects.link(light)
-        hang(light, at + (aim - at).normalized() * 0.01)
+        hang(light, at + ahead * 0.045)
         light.rotation_euler = turn
     torso = Vector((0, 0, FOOT_AIM * SWARM_HEIGHT))
     colour = colour or FOOT_COLOUR
     stronger = brightness(FOOT_COLOUR) / brightness(colour)
-    led = glowing(f"Foot LED {index + 1}", colour, 10.0 * stronger)
+    led = glowing(f"Foot LED {index + 1}", colour, 40.0 * stronger)
     for k, foot in enumerate(feet_at):
         at = foot + Vector((0, 0, 0.03))
         turn = (torso - at).to_track_quat('-Z', 'Y').to_euler()
@@ -1105,7 +1114,7 @@ def eyes(one, scale, index, feet_at=(), colour=None):
         bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.016, depth=0.06)
         tube = bpy.context.object
         tube.name = f"Foot LED housing {index + 1}.{k + 1}"
-        tube.data.materials.append(shell)
+        tube.data.materials.append(dark)
         hang(tube, at - ahead * 0.03)
         tube.rotation_euler = turn
         bpy.ops.mesh.primitive_circle_add(radius=0.012, vertices=16, fill_type='NGON')
@@ -2510,7 +2519,8 @@ def main(said):
             strider_sheet(scene, collection, low, high, 1.0, "Shadow Strider",
                           os.path.join(ALF, "shadow-strider-schematic.png"))
         return
-    water(level, frames, *((EYES_MURK, EYES_FILM, EYES_WAVES) if eyed else (0.2, 0.0, 0.08)))
+    # the eyed water's silt shows the beams and pools under the lamps
+    water(level, frames, *((EYES_MURK, EYES_FILM, EYES_WAVES) if eyed or headlights else (0.2, 0.0, 0.08)))
     quays(level, wet=bool(eyed))
     houses(level)
     lamps(level, 13.0 if ends else 8.0)  # by the bridge's own lanterns
