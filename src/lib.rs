@@ -42,6 +42,8 @@ mod crane_lift;
 #[cfg(test)]
 mod assembly;
 mod propeller_blender_export;
+#[cfg(test)]
+mod blender_export;
 
 // Re-export every public name from `control` and `events` at the crate root
 // so existing import paths (`use crate::ControlState;` etc.) keep working.

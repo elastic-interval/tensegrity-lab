@@ -37,8 +37,8 @@ def find_prototypes_blend():
     if bpy.data.filepath:
         blend_dir = os.path.dirname(bpy.data.filepath)
         candidates.extend([
-            os.path.join(blend_dir, "scripts", "prototypes.blend"),
-            os.path.join(blend_dir, "..", "scripts", "prototypes.blend"),
+            os.path.join(blend_dir, "scripts", "blender", "prototypes.blend"),
+            os.path.join(blend_dir, "..", "..", "scripts", "blender", "prototypes.blend"),
             os.path.join(blend_dir, "prototypes.blend"),
         ])
 
@@ -46,13 +46,13 @@ def find_prototypes_blend():
         json_path = bpy.context.scene.get('tensegrity_last_json_dir')
         if json_path:
             candidates.extend([
-                os.path.join(json_path, "scripts", "prototypes.blend"),
-                os.path.join(json_path, "..", "scripts", "prototypes.blend"),
+                os.path.join(json_path, "scripts", "blender", "prototypes.blend"),
+                os.path.join(json_path, "..", "..", "scripts", "blender", "prototypes.blend"),
             ])
 
     home = os.path.expanduser("~")
     candidates.extend([
-        os.path.join(home, "RustroverProjects", "tensegrity-lab", "scripts", "prototypes.blend"),
+        os.path.join(home, "RustroverProjects", "tensegrity-lab", "scripts", "blender", "prototypes.blend"),
     ])
 
     for path in candidates:
@@ -397,7 +397,7 @@ class TENSEGRITY_OT_fast_import_json(bpy.types.Operator, ImportHelper):
         clear_existing_prototypes()
         proto_path = find_prototypes_blend()
         if not proto_path:
-            proto_path = os.path.join(json_dir, "scripts", "prototypes.blend")
+            proto_path = os.path.join(json_dir, "scripts", "blender", "prototypes.blend")
         loaded, error = load_prototypes_from_blend(proto_path)
         if error:
             self.report({'ERROR'}, f"Failed to load prototypes: {error}")

@@ -1,12 +1,12 @@
 """Amsterdam canal-house fronts from photographs, for the eyed swarm's
-canal (scripts/water_strider.py): each a CC0 photo from Wikimedia Commons
+canal (scripts/blender/water_strider.py): each a CC0 photo from Wikimedia Commons
 (by Ceescamel, along the Prinsengracht), fetched 1920 px wide, straightened
 so its fronts stand square, its sky cut away, and its windows found (each
 pane enclosed by white frame) and each window chosen dark or lit.
 
-    Blender -b --python scripts/facades.py
+    Blender -b --python scripts/blender/facades.py
 
-writes water-strider/facades/<name>.png (colour, sky clear) and
+writes blender/water-strider/facades/<name>.png (colour, sky clear) and
 <name>-panes.png (white where a lit room, grey where dark glass).
 """
 import os
@@ -16,8 +16,8 @@ import urllib.request
 import bpy
 import numpy as np
 
-PROJECT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-FOLDER = os.path.join(PROJECT, "water-strider", "facades")
+PROJECT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+FOLDER = os.path.join(PROJECT, "blender", "water-strider", "facades")
 PPM = 60.0
 LIT = 0.3
 

@@ -1,7 +1,7 @@
 //! Propeller → self-contained Blender script export.
 //!
 //! Drives the Propeller fabric plan to completion, walks its 6 columns and
-//! seed brick, and writes a one-file Python script (`scripts/propeller_blender.py`)
+//! seed brick, and writes a one-file Python script (`scripts/blender/propeller_blender.py`)
 //! that — when opened in Blender — builds the geometry from hardcoded
 //! constants and animates a camera flying through the structure as a
 //! roller-coaster: 3 blade-shaped loops, each returning through the
@@ -208,7 +208,7 @@ to regenerate — don't hand-edit the constants below.
 Usage:
   - Open Blender with an empty scene.
   - Open this file in the scripting workspace and Run Script (Alt+P), or
-    `blender --python scripts/propeller_blender.py`.
+    `blender --python scripts/blender/propeller_blender.py`.
 
 Conventions:
   - Coordinates are in metres, Y-up (simulation convention). Blender's
@@ -280,7 +280,7 @@ def make_material(name, rgba, metallic=0.0, roughness=0.5):
 # ── Scripts directory + HDRI ────────────────────────────────────────────────
 
 def _find_scripts_dir():
-    """Same logic as scripts/create-environment.py — `__file__` is
+    """`__file__` is
     unreliable in Blender's text editor, so try a few likely homes."""
     candidates = []
     try:
@@ -289,9 +289,9 @@ def _find_scripts_dir():
         pass
     if bpy.data.filepath:
         blend_dir = os.path.dirname(bpy.data.filepath)
-        candidates.append(os.path.join(blend_dir, "scripts"))
-        candidates.append(os.path.join(blend_dir, "..", "scripts"))
-    candidates.append(os.path.expanduser("~/RustroverProjects/tensegrity-lab/scripts"))
+        candidates.append(os.path.join(blend_dir, "scripts", "blender"))
+        candidates.append(os.path.join(blend_dir, "..", "scripts", "blender"))
+    candidates.append(os.path.expanduser("~/RustroverProjects/tensegrity-lab/scripts/blender"))
     for d in candidates:
         if os.path.isdir(d):
             return os.path.abspath(d)
@@ -299,7 +299,7 @@ def _find_scripts_dir():
 
 
 SCRIPT_DIR = _find_scripts_dir()
-HDRI_TEXTURE = os.path.join(SCRIPT_DIR, "moonless_golf_4k.exr")
+HDRI_TEXTURE = os.path.join(SCRIPT_DIR, "assets", "moonless_golf_4k.exr")
 
 
 def sim_to_world(p):
@@ -619,7 +619,7 @@ if __name__ == "__main__":
 mod tests {
     use super::*;
 
-    /// Build Propeller, write `scripts/propeller_blender.py` next to the
+    /// Build Propeller, write `scripts/blender/propeller_blender.py` next to the
     /// other build scripts. Run with:
     ///     cargo test --release --lib test_propeller_blender_export -- --nocapture
     #[test]
@@ -627,7 +627,7 @@ mod tests {
         let fabric = run_propeller_to_complete();
 
         let manifest_dir = env!("CARGO_MANIFEST_DIR");
-        let out_path = PathBuf::from(manifest_dir).join("scripts/propeller_blender.py");
+        let out_path = PathBuf::from(manifest_dir).join("scripts/blender/propeller_blender.py");
         export(&fabric, &out_path).expect("write propeller_blender.py");
 
         let n_pushes = fabric.intervals.values().filter(|i| i.has_role(Role::Pushing)).count();

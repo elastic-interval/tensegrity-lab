@@ -383,8 +383,8 @@ Not built yet:
 
 1. **The movie** by the existing route: `--record <seconds>` writes frames
    in fabric time (`src/animation_export.rs`),
-   `scripts/tensegrity_fast_import.py` brings them into Blender,
-   `scripts/render.sh` renders. That is how the Open Claw construction movie
+   `scripts/blender/tensegrity_fast_import.py` brings them into Blender,
+   `scripts/blender/render.sh` renders. That is how the Open Claw construction movie
    was made (December 2025, re-rendered April 2026). The export skips
    `Support` intervals; the sling legs need their own look, and members
    that appear part-way need checking in the importer.

@@ -4,19 +4,19 @@ night, lit from under the water, between quays of gabled canal houses with
 a bridge outlined in bulbs further along. With --swarm, a cluster of small
 Water Striders instead, each about 1.5 m tall with its own coloured light.
 
-Export Water Strider first (writes water-strider/WaterStrider.json):
+Export Water Strider first (writes blender/water-strider/WaterStrider.json):
 
     cargo test --release --lib export_water_strider_for_blender -- --ignored --nocapture
 
 Then, from the project folder, build the scene and render:
 
-    Blender -b --python scripts/water_strider.py -- --still     # water-strider/still.png
-    Blender -b --python scripts/water_strider.py -- --swarm --still   # water-strider/swarm.png
-    Blender -b --python scripts/water_strider.py -- --close --still   # water-strider/swarm-close.png
-    Blender -b --python scripts/water_strider.py -- --movie     # water-strider/frames/0001.png …
-    Blender -b --python scripts/water_strider.py -- --preview --still   # small and quick
+    Blender -b --python scripts/blender/water_strider.py -- --still     # blender/water-strider/still.png
+    Blender -b --python scripts/blender/water_strider.py -- --swarm --still   # blender/water-strider/swarm.png
+    Blender -b --python scripts/blender/water_strider.py -- --close --still   # blender/water-strider/swarm-close.png
+    Blender -b --python scripts/blender/water_strider.py -- --movie     # blender/water-strider/frames/0001.png …
+    Blender -b --python scripts/blender/water_strider.py -- --preview --still   # small and quick
 
-Either way it saves water-strider/WaterStrider.blend (WaterStriders.blend
+Either way it saves blender/water-strider/WaterStrider.blend (WaterStriders.blend
 for the swarm) to open and adjust. Run in Blender's Scripting tab, it only
 builds the scene. The still is seen from a boat along the canal toward the
 bridge; the movie flies once around.
@@ -45,8 +45,8 @@ import random
 import sys
 from mathutils import Matrix, Vector
 
-PROJECT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-FOLDER = os.path.join(PROJECT, "water-strider")
+PROJECT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+FOLDER = os.path.join(PROJECT, "blender", "water-strider")
 ALF = os.path.join(PROJECT, "renders", "alf-2027")
 JSON = os.path.join(FOLDER, "WaterStrider.json")
 
@@ -192,7 +192,7 @@ FACADE_WASH = 25.0
 # The windows' light around the eyed swarm, beyond the canal's dimming:
 # rooms seen from the street are lit low.
 EYES_WINDOWS = 0.4
-# Real canal-house fronts from photos (scripts/facades.py makes them), in
+# Real canal-house fronts from photos (scripts/blender/facades.py makes them), in
 # order along each quay from `PHOTO_FROM` towards the bridge and past it
 # (each photo on each quay once, far from where it stands on the other), each at
 # `PHOTO_PPM` pixels a metre; with their front height, to the eaves, so a
@@ -273,7 +273,7 @@ def empty_scene():
 
 
 def import_water_strider():
-    sys.path.insert(0, os.path.join(PROJECT, "scripts"))
+    sys.path.insert(0, os.path.join(PROJECT, "scripts", "blender"))
     import tensegrity_fast_import
     if not hasattr(bpy.types, "TENSEGRITY_OT_fast_import_json"):
         tensegrity_fast_import.register()
@@ -1461,14 +1461,14 @@ def photo_facade(level, path, side, y0, front_height):
 
 def photo_rows(level):
     """The photographed fronts along both quays, where the views see them,
-    if scripts/facades.py has made them."""
+    if scripts/blender/facades.py has made them."""
     folder = os.path.join(FOLDER, "facades")
     for row, side in (("West", -1), ("East", 1)):
         y = PHOTO_FROM
         for name, front_height in PHOTO_ROWS[row]:
             path = os.path.join(folder, f"{name}.png")
             if not os.path.exists(path):
-                print(f"No {path}: run scripts/facades.py for the photographed fronts")
+                print(f"No {path}: run scripts/blender/facades.py for the photographed fronts")
                 return
             y = photo_facade(level, path, side, y, front_height)
 

@@ -83,6 +83,22 @@ and the Bouwboek as a PDF from that ([WeasyPrint](https://weasyprint.org/) neede
 
     python3 scripts/bouwboek/pdf.py HeadlessHug-<date>/HeadlessHug-bouwboek-<date>.md
 
+### Blender pieces
+
+Each piece rendered in Blender has a scene script in `scripts/blender/`, with its
+every option in the script's opening comment. An ignored test in `src/blender_export.rs`
+writes the piece as built to `blender/<piece>/<Name>.json` (not in git), and the
+script builds the scene from that with `scripts/blender/tensegrity_fast_import.py`,
+saving its `.blend` and working renders beside it. Textures and the night sky are
+in `scripts/blender/assets/`.
+
+- **Water Strider** (`water_strider.py`): on an Amsterdam canal at night, alone or as a swarm.
+- **Open Claw** (`open_claw.py`): Penumbra, on its three truss towers with an LED
+  orbiting its top, as stills, an orbit, slides and a flyover.
+- **Twisted Infinity** (`mamidakis.py`): on a plinth on a Cretan lawn, grown over by climbers.
+- **Propeller** (`propeller_blender.py`): a roller-coaster flight through it, the
+  whole script written by `src/propeller_blender_export.rs` (edit that, not the script).
+
 ### Renders for the Amsterdam Light Festival 2027
 
 Each piece is exported once, then built and rendered in Blender (`Blender` here is
@@ -94,7 +110,7 @@ The schematics are always full size.
     cargo test --release --lib export_water_strider_for_blender -- --ignored --nocapture
     cargo test --release --lib export_open_claw_for_blender -- --ignored --nocapture
 
-Shadow Strider (`scripts/water_strider.py`), the strider throwing its shadow on a
+Shadow Strider (`scripts/blender/water_strider.py`), the strider throwing its shadow on a
 facade across the canal: `nemo` (curved copper wall), `museum` (flat light stone),
 `scrim` (a screen on the quay), `hoop` (where no building will do: a lycra
 hexagon in a 10 m hoop on the quay edge, lit gently by a cool white LED
@@ -102,31 +118,31 @@ narrowed to it so none spills onto passers-by or windows), `hoops` (two
 such screens facing each other across the canal, each with its own light),
 or `all`:
 
-    Blender -b --python scripts/water_strider.py -- --shadow all [--final]           # shadow-strider-<facade>.png
-    Blender -b --python scripts/water_strider.py -- --shadow museum --movie [--final] # shadow-strider-museum-sweep.mp4, 10 s
-    Blender -b --python scripts/water_strider.py -- --shadow hoops --loop [--final]  # shadow-strider-hoops-loop.mp4: 6 s that loops unseen, the water moving, the two lights taking turns so one projection shows at a time
-    Blender -b --python scripts/water_strider.py -- --schematic                      # shadow-strider-schematic.png
+    Blender -b --python scripts/blender/water_strider.py -- --shadow all [--final]           # shadow-strider-<facade>.png
+    Blender -b --python scripts/blender/water_strider.py -- --shadow museum --movie [--final] # shadow-strider-museum-sweep.mp4, 10 s
+    Blender -b --python scripts/blender/water_strider.py -- --shadow hoops --loop [--final]  # shadow-strider-hoops-loop.mp4: 6 s that loops unseen, the water moving, the two lights taking turns so one projection shows at a time
+    Blender -b --python scripts/blender/water_strider.py -- --schematic                      # shadow-strider-schematic.png
 
 The schematic prints the strut count, cable count, total strut length and size.
 
 Swarm of Water Striders:
 
-    Blender -b --python scripts/water_strider.py -- --bridge [--bridge-span 14 --bridge-height 3] [--final]  # swarm-bridge.png
-    Blender -b --python scripts/water_strider.py -- --swarm --schematic   # swarm-schematic-strider.png, swarm-schematic-layout.png
-    Blender -b --python scripts/water_strider.py -- --detail [--final]    # swarm-strider-detail.png
-    Blender -b --python scripts/water_strider.py -- --view all [--final]  # swarm-quay, -across, -above, -among, -beside, -boat .png (or --view quay …)
-    Blender -b --python scripts/water_strider.py -- --view above --headlights [--final]  # swarm-above-headlights.png: the same, each strider turned outward, searching, with its head lamps and its foot LEDs in its colour instead of the light under it
-    Blender -b --python scripts/water_strider.py -- --view above --headlights --loop [--final]  # swarm-above-headlights-loop.mp4: the cover, its water rippling, 4 s that loops unseen
-    Blender -b --python scripts/water_strider.py -- --canopy all [--final] # swarm-canopy-cover.png, -street.png, swarm-canopy-movie.mp4 (12 s): a lycra hexagon stretched flat in a horizontal hoop over the swarm, lit from below, a passing boat's wake rocking it
-    Blender -b --python scripts/facades.py                               # water-strider/facades/: CC0 Prinsengracht photos from Commons, straightened, for the eyed canal's house fronts
-    Blender -b --python scripts/water_strider.py -- --eyes all [--final]  # swarm-eyes-<view>.png: five striders feeding by the bridge on a winter's night, each with two warm lamps in its head lighting pools on the water past its front legs and shielded LEDs at its feet lighting its legs
-    Blender -b --python scripts/water_strider.py -- --eyes bridge,across,low [--final]  # some of the views: wide, bridge, close, quay, low, across
-    Blender -b --python scripts/water_strider.py -- --eyes ends [--day] [--final]  # swarm-eyes-ends[-day].png: a narrower canal, three by one end of the bridge and two by the other, the channel open, each strider's foot LEDs its own colour at equal brightness; --day the same view by an overcast winter's day
-    Blender -b --python scripts/water_strider.py -- --eyes loop [--final] # swarm-eyes-loop.mp4: 5 s from the bridge that loops unseen, its last second faded into its first
-    Blender -b --python scripts/water_strider.py -- --schematic --eyes all  # swarm-eyes-schematic-strider.png (lamps and beams), -layout.png (headings as arrows)
+    Blender -b --python scripts/blender/water_strider.py -- --bridge [--bridge-span 14 --bridge-height 3] [--final]  # swarm-bridge.png
+    Blender -b --python scripts/blender/water_strider.py -- --swarm --schematic   # swarm-schematic-strider.png, swarm-schematic-layout.png
+    Blender -b --python scripts/blender/water_strider.py -- --detail [--final]    # swarm-strider-detail.png
+    Blender -b --python scripts/blender/water_strider.py -- --view all [--final]  # swarm-quay, -across, -above, -among, -beside, -boat .png (or --view quay …)
+    Blender -b --python scripts/blender/water_strider.py -- --view above --headlights [--final]  # swarm-above-headlights.png: the same, each strider turned outward, searching, with its head lamps and its foot LEDs in its colour instead of the light under it
+    Blender -b --python scripts/blender/water_strider.py -- --view above --headlights --loop [--final]  # swarm-above-headlights-loop.mp4: the cover, its water rippling, 4 s that loops unseen
+    Blender -b --python scripts/blender/water_strider.py -- --canopy all [--final] # swarm-canopy-cover.png, -street.png, swarm-canopy-movie.mp4 (12 s): a lycra hexagon stretched flat in a horizontal hoop over the swarm, lit from below, a passing boat's wake rocking it
+    Blender -b --python scripts/blender/facades.py                               # blender/water-strider/facades/: CC0 Prinsengracht photos from Commons, straightened, for the eyed canal's house fronts
+    Blender -b --python scripts/blender/water_strider.py -- --eyes all [--final]  # swarm-eyes-<view>.png: five striders feeding by the bridge on a winter's night, each with two warm lamps in its head lighting pools on the water past its front legs and shielded LEDs at its feet lighting its legs
+    Blender -b --python scripts/blender/water_strider.py -- --eyes bridge,across,low [--final]  # some of the views: wide, bridge, close, quay, low, across
+    Blender -b --python scripts/blender/water_strider.py -- --eyes ends [--day] [--final]  # swarm-eyes-ends[-day].png: a narrower canal, three by one end of the bridge and two by the other, the channel open, each strider's foot LEDs its own colour at equal brightness; --day the same view by an overcast winter's day
+    Blender -b --python scripts/blender/water_strider.py -- --eyes loop [--final] # swarm-eyes-loop.mp4: 5 s from the bridge that loops unseen, its last second faded into its first
+    Blender -b --python scripts/blender/water_strider.py -- --schematic --eyes all  # swarm-eyes-schematic-strider.png (lamps and beams), -layout.png (headings as arrows)
 
 `--bridge-span` is the arch's width at the water and `--bridge-height` its clearance at the crown, in metres.
 
 Open Claw's cover, landscape 1920×1080 and portrait 1080×1350:
 
-    Blender -b --python scripts/open_claw.py -- --cover [--final]   # open-claw-cover-landscape.png, open-claw-cover-portrait.png
+    Blender -b --python scripts/blender/open_claw.py -- --cover [--final]   # open-claw-cover-landscape.png, open-claw-cover-portrait.png

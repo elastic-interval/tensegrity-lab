@@ -378,6 +378,7 @@ src/
 │   └── dsl/            # Tenscript DSL builders + executors
 │
 ├── fabric_json.rs      # A fabric as built, as JSON (Headless Hug)
+├── blender_export.rs   # Pieces as built for Blender (test-only): blender/<piece>/<Name>.json, read by scripts/blender/<piece>.py
 ├── headless_hug_package.rs # The handoff package folder (test-only)
 ├── bouwboek.rs         # Draft Bouwboek: fills docs/bouwboek/headless-hug.md (test-only)
 ├── omission_scan.rs    # Buildability test + bridle/omission search tools
@@ -575,7 +576,7 @@ trunk serve --release
 
 3. **Coordinate systems.** Simulation is Y-up. The JSON export converts to
    Z-up via `z_up()` in `fabric_json.rs`. The Blender import pipeline
-   expects meters; see `scripts/tensegrity_fast_import.py`.
+   expects meters; see `scripts/blender/tensegrity_fast_import.py`.
 
 4. **Units.** Joint locations are stored in meters. The `units` newtypes
    (`Meters`, `Seconds`, `Grams`, …) catch mismatches at compile time — use

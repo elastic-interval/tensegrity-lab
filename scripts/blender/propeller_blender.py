@@ -8,7 +8,7 @@ to regenerate — don't hand-edit the constants below.
 Usage:
   - Open Blender with an empty scene.
   - Open this file in the scripting workspace and Run Script (Alt+P), or
-    `blender --python scripts/propeller_blender.py`.
+    `blender --python scripts/blender/propeller_blender.py`.
 
 Conventions:
   - Coordinates are in metres, Y-up (simulation convention). Blender's
@@ -1610,7 +1610,7 @@ def make_material(name, rgba, metallic=0.0, roughness=0.5):
 # ── Scripts directory + HDRI ────────────────────────────────────────────────
 
 def _find_scripts_dir():
-    """Same logic as scripts/create-environment.py — `__file__` is
+    """`__file__` is
     unreliable in Blender's text editor, so try a few likely homes."""
     candidates = []
     try:
@@ -1619,9 +1619,9 @@ def _find_scripts_dir():
         pass
     if bpy.data.filepath:
         blend_dir = os.path.dirname(bpy.data.filepath)
-        candidates.append(os.path.join(blend_dir, "scripts"))
-        candidates.append(os.path.join(blend_dir, "..", "scripts"))
-    candidates.append(os.path.expanduser("~/RustroverProjects/tensegrity-lab/scripts"))
+        candidates.append(os.path.join(blend_dir, "scripts", "blender"))
+        candidates.append(os.path.join(blend_dir, "..", "scripts", "blender"))
+    candidates.append(os.path.expanduser("~/RustroverProjects/tensegrity-lab/scripts/blender"))
     for d in candidates:
         if os.path.isdir(d):
             return os.path.abspath(d)
@@ -1629,7 +1629,7 @@ def _find_scripts_dir():
 
 
 SCRIPT_DIR = _find_scripts_dir()
-HDRI_TEXTURE = os.path.join(SCRIPT_DIR, "moonless_golf_4k.exr")
+HDRI_TEXTURE = os.path.join(SCRIPT_DIR, "assets", "moonless_golf_4k.exr")
 
 
 def sim_to_world(p):

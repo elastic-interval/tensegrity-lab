@@ -10,17 +10,17 @@ leaves) and the island's own winter clematis (Clematis cirrhosa, cream
 bells). Each stage is how far the vines have grown from the soil, along the
 fabric: where two plants meet, the one that got there first holds it.
 
-Export Twisted Infinity first (writes mamidakis/TwistedInfinity.json):
+Export Twisted Infinity first (writes blender/mamidakis/TwistedInfinity.json):
 
     cargo test --release --lib export_twisted_infinity_for_blender -- --ignored --nocapture
 
 Then, from the project folder:
 
-    Blender -b --python scripts/mamidakis.py                 # mamidakis/<stage>.png, every stage
-    Blender -b --python scripts/mamidakis.py -- --preview    # small and quick
-    Blender -b --python scripts/mamidakis.py -- --stage year-3
+    Blender -b --python scripts/blender/mamidakis.py                 # blender/mamidakis/<stage>.png, every stage
+    Blender -b --python scripts/blender/mamidakis.py -- --preview    # small and quick
+    Blender -b --python scripts/blender/mamidakis.py -- --stage year-3
 
-It saves mamidakis/Mamidakis.blend, with the last stage rendered, to open
+It saves blender/mamidakis/Mamidakis.blend, with the last stage rendered, to open
 and adjust.
 """
 
@@ -33,8 +33,8 @@ import sys
 import heapq
 from mathutils import Vector, Matrix
 
-PROJECT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-FOLDER = os.path.join(PROJECT, "mamidakis")
+PROJECT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+FOLDER = os.path.join(PROJECT, "blender", "mamidakis")
 JSON = os.path.join(FOLDER, "TwistedInfinity.json")
 
 # How far the vines have grown along the fabric from the soil, metres.
@@ -128,7 +128,7 @@ def fabric():
 def import_fabric(lift):
     """Imports the fabric, which the add-on turns Z-up under its
     `Prototypes` empty, and lifts that onto the plinth."""
-    sys.path.insert(0, os.path.join(PROJECT, "scripts"))
+    sys.path.insert(0, os.path.join(PROJECT, "scripts", "blender"))
     import tensegrity_fast_import
     tensegrity_fast_import.register()
     bpy.ops.tensegrity.fast_import_json(filepath=JSON, construction_mode=False)

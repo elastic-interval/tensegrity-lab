@@ -5,32 +5,32 @@ sculpture's shadow and its penumbra, the soft half-shadow between light
 and dark, sweep and turn across the ground around it. For the Amsterdam
 Light Festival proposal, "Penumbra".
 
-Export Open Claw first (writes open-claw/OpenClaw.json):
+Export Open Claw first (writes blender/open-claw/OpenClaw.json):
 
     cargo test --release --lib export_open_claw_for_blender -- --ignored --nocapture
 
 Then, from the project folder, build the scene and render:
 
-    Blender -b --python scripts/open_claw.py -- --still            # open-claw/still.png
-    Blender -b --python scripts/open_claw.py -- --high --still     # open-claw/still-high.png
-    Blender -b --python scripts/open_claw.py -- --far --still      # open-claw/still-far.png
-    Blender -b --python scripts/open_claw.py -- --movie            # open-claw/OpenClaw-penumbra.mp4
-    Blender -b --python scripts/open_claw.py -- --half --movie     # open-claw/OpenClaw-penumbra-half.mp4
-    Blender -b --python scripts/open_claw.py -- --slides           # open-claw/OpenClaw-slides.mp4
-    Blender -b --python scripts/open_claw.py -- --preview --still --movie   # small and quick
-    Blender -b --python scripts/open_claw.py -- --flyover          # renders/alf-2027/open-claw-flyover-preview.mp4
-    Blender -b --python scripts/open_claw.py -- --flyover --final  # renders/alf-2027/open-claw-flyover.mp4
-    Blender -b --python scripts/open_claw.py -- --cover            # renders/alf-2027/open-claw-cover-*-preview.png
-    Blender -b --python scripts/open_claw.py -- --cover --final    # renders/alf-2027/open-claw-cover-*.png
+    Blender -b --python scripts/blender/open_claw.py -- --still            # blender/open-claw/still.png
+    Blender -b --python scripts/blender/open_claw.py -- --high --still     # blender/open-claw/still-high.png
+    Blender -b --python scripts/blender/open_claw.py -- --far --still      # blender/open-claw/still-far.png
+    Blender -b --python scripts/blender/open_claw.py -- --movie            # blender/open-claw/OpenClaw-penumbra.mp4
+    Blender -b --python scripts/blender/open_claw.py -- --half --movie     # blender/open-claw/OpenClaw-penumbra-half.mp4
+    Blender -b --python scripts/blender/open_claw.py -- --slides           # blender/open-claw/OpenClaw-slides.mp4
+    Blender -b --python scripts/blender/open_claw.py -- --preview --still --movie   # small and quick
+    Blender -b --python scripts/blender/open_claw.py -- --flyover          # renders/alf-2027/open-claw-flyover-preview.mp4
+    Blender -b --python scripts/blender/open_claw.py -- --flyover --final  # renders/alf-2027/open-claw-flyover.mp4
+    Blender -b --python scripts/blender/open_claw.py -- --cover            # renders/alf-2027/open-claw-cover-*-preview.png
+    Blender -b --python scripts/blender/open_claw.py -- --cover --final    # renders/alf-2027/open-claw-cover-*.png
 
 The movie is one orbit of the light, looping, seen by a visitor standing
 among the others a few metres from the piece, eyes 1.65 m up (--far: from
 further back at eye height, the whole piece in view; --high: from higher
 up, the whole shadow seen; --half: standing still half the piece's height
 up, framed to hold the shadow web all the way round); its frames go to
-open-claw/frames/ and ffmpeg makes the mp4 of them. --preview renders
+blender/open-claw/frames/ and ffmpeg makes the mp4 of them. --preview renders
 small, with few samples, and only every PREVIEW_STEP-th frame. Either way
-it saves open-claw/OpenClaw.blend to open and adjust.
+it saves blender/open-claw/OpenClaw.blend to open and adjust.
 
 --cover makes the ALF 2027 cover, landscape 1920×1080 and portrait
 1080×1350, from COVER_HEIGHT up, framed to take in the whole piece and the
@@ -50,13 +50,13 @@ import subprocess
 import sys
 from mathutils import Vector
 
-PROJECT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-SCRIPTS = os.path.join(PROJECT, "scripts")
-FOLDER = os.path.join(PROJECT, "open-claw")
+PROJECT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+SCRIPTS = os.path.join(PROJECT, "scripts", "blender")
+FOLDER = os.path.join(PROJECT, "blender", "open-claw")
 ALF = os.path.join(PROJECT, "renders", "alf-2027")
 JSON = os.path.join(FOLDER, "OpenClaw.json")
-PAVING = os.path.join(SCRIPTS, "0002-concrete-paving-outdoor-hexagonal-texture-seamless.jpg")
-NIGHT_SKY = os.path.join(SCRIPTS, "moonless_golf_4k.exr")
+PAVING = os.path.join(SCRIPTS, "assets", "0002-concrete-paving-outdoor-hexagonal-texture-seamless.jpg")
+NIGHT_SKY = os.path.join(SCRIPTS, "assets", "moonless_golf_4k.exr")
 
 FPS = 24
 ORBIT_SECONDS = 15

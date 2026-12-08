@@ -157,26 +157,4 @@ mod tests {
         assert_eq!(omitted, ["A2-B1", "A2-C3", "B2-A3", "B2-C1", "C2-A1", "C2-B3"]);
         assert!(executor.plan_failures().is_empty(), "{:?}", executor.plan_failures());
     }
-
-    /// Open Claw standing, for Blender (`scripts/open_claw.py`): writes
-    /// `open-claw/OpenClaw.json`, read by `scripts/tensegrity_fast_import.py`.
-    ///
-    /// ```
-    /// cargo test --release --lib export_open_claw_for_blender -- --ignored --nocapture
-    /// ```
-    #[test]
-    #[ignore]
-    fn export_open_claw_for_blender() {
-        use crate::animation_export::AnimationExporter;
-        let mut executor = FabricPlanExecutor::new(fabric_library::get_fabric_plan(FabricName::OpenClaw));
-        while !executor.is_complete() {
-            let _ = executor.iterate();
-        }
-        let fabric = &executor.fabric;
-        std::fs::create_dir_all("open-claw").expect("folder");
-        let written = AnimationExporter::new("open-claw/OpenClaw", 30.0).snapshot(fabric).expect("snapshot");
-        std::fs::rename(&written, "open-claw/OpenClaw.json").expect("renamed");
-        let height = fabric.joints.values().map(|j| j.location.y).fold(0.0, f32::max);
-        eprintln!("open-claw/OpenClaw.json: {:.2} m tall", height);
-    }
 }
