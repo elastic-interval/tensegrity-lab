@@ -3,6 +3,7 @@ name = "tensegrity_lab"
 version = "0.1.0"
 authors = ["Gerald de Jong <geralddejong@gmail.com>"]
 edition = "2021"
+default-run = "tensegrity_lab"
 
 [dependencies]
 bytemuck = { version = "=1.24.0", features = ["derive"] }
