@@ -1,9 +1,9 @@
 //! The gallery's sound: each piece its own quakes and bell, played by its
-//! own movement, as its sensors feel it (`sensor.rs`), not by the table
-//! that sets it going. No melodies: each time the first sensor's joint
-//! turns in its swing is an earthquake, a deep thud with a rumble under
-//! it; the second's, the piece's bell struck; the third's, a small bell an
-//! octave above it.
+//! table's drums as the Autoquake drives them (`beat.rs`): accompaniment
+//! for the platform, not for how the piece answers it. No melodies: each
+//! time the first drum turns round is an earthquake, a deep thud with a
+//! rumble under it; the second's, the piece's bell struck; the third's, a
+//! small bell an octave above it.
 //! Each piece is heard by its own platform, from where it stands, fading
 //! quickly as the visitor walks away. Synthesised as it plays, on its own
 //! thread, each beat a moment after it is felt, so that all keep their time.
@@ -84,7 +84,7 @@ struct Note {
 struct Voice {
     instrument: &'static Instrument,
     /// The music's time less the piece's, and the beats felt, still to
-    /// sound: when, in the music's time, which sensor, and how hard.
+    /// sound: when, in the music's time, which drum, and how hard.
     offset: Option<f32>,
     pending: Vec<(f32, usize, f32)>,
     /// To the left and right, and into the reverberation: as told, and as
@@ -142,7 +142,7 @@ impl Sound {
     }
 
     /// The piece at `station`, its own time `now`, seconds: the turns its
-    /// sensors `felt` since last told (which sensor, when, how hard); how
+    /// drums `felt` since last told (which drum, when, how hard); how
     /// far away it is, and how far to the right of where the visitor looks,
     /// from -1 to 1.
     pub fn tell(&self, station: usize, now: f32, felt: &[(usize, f32, f32)], distance: f32, right: f32) {
@@ -154,7 +154,7 @@ impl Sound {
             _ => offset,
         };
         voice.offset = Some(offset);
-        voice.pending.extend(felt.iter().map(|&(sensor, at, hard)| (at + offset + LATENCY, sensor, hard)));
+        voice.pending.extend(felt.iter().map(|&(drum, at, hard)| (at + offset + LATENCY, drum, hard)));
         let near = 1.0 / (1.0 + (distance / NEAR).powi(2));
         let roomy = 1.0 / (1.0 + distance / NEAR);
         let angle = (right.clamp(-1.0, 1.0) + 1.0) * TAU / 8.0;
@@ -196,17 +196,17 @@ impl Voice {
         Voice { instrument, offset: None, pending: Vec::new(), told: [0.0; 3], gains: [0.0; 3], notes: Vec::new(), noise }
     }
 
-    /// Striking each beat due by `now`: the first sensor's a quake, the
+    /// Striking each beat due by `now`: the first drum's a quake, the
     /// second's its bell, the third's its small bell.
     fn strike(&mut self, now: f32) {
         if self.pending.iter().all(|&(at, ..)| at > now) {
             return;
         }
-        let due: Vec<(usize, f32)> = self.pending.iter().filter(|&&(at, ..)| at <= now).map(|&(_, sensor, hard)| (sensor, hard)).collect();
+        let due: Vec<(usize, f32)> = self.pending.iter().filter(|&&(at, ..)| at <= now).map(|&(_, drum, hard)| (drum, hard)).collect();
         self.pending.retain(|&(at, ..)| at > now);
         let Instrument { quake, chime, level, .. } = *self.instrument;
-        for (sensor, hard) in due {
-            let (kind, loudness) = match sensor {
+        for (drum, hard) in due {
+            let (kind, loudness) = match drum {
                 0 => (Kind::Quake, quake),
                 1 => (Kind::Bell, chime),
                 _ => (Kind::Small, chime * 0.4),
@@ -336,8 +336,8 @@ impl AllPass {
     }
 }
 
-/// How loud the piece at `station` sounds playing the beats its sensors
-/// `felt` (which sensor, when, seconds, how hard), heard alone and dry, as
+/// How loud the piece at `station` sounds playing the beats its drums
+/// `felt` (which drum, when, seconds, how hard), heard alone and dry, as
 /// the ear hears it (A-weighted): the root mean square of all of it, of its
 /// quakes alone, and of its bells alone, and of all of it unweighted.
 #[cfg(test)]
@@ -349,7 +349,7 @@ pub fn loudness(station: usize, felt: &[(usize, f32, f32)]) -> (f32, f32, f32, f
     };
     let heard = |instrument: &'static Instrument| {
         let mut voice = Voice::new(instrument, 0x9E37_79B9);
-        voice.pending = felt.iter().map(|&(sensor, at, hard)| (at, sensor, hard)).collect();
+        voice.pending = felt.iter().map(|&(drum, at, hard)| (at, drum, hard)).collect();
         let (first, last) = felt.iter().fold((f32::MAX, f32::MIN), |(first, last), &(_, at, _)| (first.min(at), last.max(at)));
         let (mut sum, mut plain, mut samples) = (0.0f64, 0.0f64, 0usize);
         let mut ear = Ear::new(RATE);

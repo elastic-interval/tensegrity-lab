@@ -59,8 +59,6 @@ impl ButtonBar {
             bar.entries.last_mut().unwrap().quaking = Some(false);
             bar.once("Stop quake", table, Crucible(Quake));
             bar.entries.last_mut().unwrap().quaking = Some(true);
-            bar.once("Demo", table, Crucible(QuakeDemo));
-            bar.entries.last_mut().unwrap().quaking = Some(true);
         }
         if variant.as_designed() {
             bar.once("Take apart", |s| matches!(s, Viewing { assembly_available: true, .. }), Crucible(Assemble));

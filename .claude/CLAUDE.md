@@ -296,7 +296,7 @@ need to adjust mass or rigidity multipliers at runtime.
   (`Application::step_back`): `ButtonBar` (`src/button_bar.rs`) registers
   every button with its label, the stages it shows in and the event it
   sends. Only the buttons that apply show. Quake only in Viewing, Stop
-  quake and Demo in its place while the wobble table quakes, with no Start
+  quake in its place while the wobble table quakes, with no Start
   animation or Choose meanwhile. Choose (in Viewing) swaps the bar for a
   button per fabric, and Back: one builds that fabric at the size the app
   runs at; there is no Reload.
@@ -336,8 +336,9 @@ src/
 ├── units.rs            # Meters/Seconds/Grams etc. newtypes
 ├── animation_export.rs # JSON export for Blender (native only)
 ├── gallery.rs          # --gallery: Medium pieces quaking in a room, walked with the arrows
-├── gallery/sensor.rs   # A movement sensor on a joint: feels each turn of its swing (placed by the ignored place_sensors)
-├── gallery/sound.rs    # The gallery's music: a groove played by each piece's sensors, heard near it
+├── gallery/beat.rs     # A drum of the table followed: each time it turns round, a beat of the music
+├── gallery/sound.rs    # The gallery's music: each piece's drums playing quakes and bells, heard near it
+├── gallery/tests.rs    # The gallery's tests and ignored tools (what each Autoquake hears and finds, loudness)
 │
 ├── connector/          # Physical connector plugin (optional per fabric)
 │   ├── dimensions.rs   # ConnectorDimensions, pivot_geometry, pivot_geometry_tests
@@ -363,8 +364,8 @@ src/
 │   ├── vulcanize.rs
 │   ├── wind.rs         # Gusting wind: drag on every member (Wind button, wind tests)
 │   ├── quake.rs        # The wobble table under a Medium piece (Quake button)
-│   ├── quaker.rs       # The Quaker: a piece's own computer, hearing only its strut accelerometers, driving the drums by DMX
-│   ├── cue.rs          # DMX cues for the table's three steppers, and their evolution
+│   ├── autoquake.rs    # The Autoquake: a table's own computer, hearing only strut accelerometers, driving the drums by DMX
+│   ├── cue.rs          # A move as DMX for the table's three steppers: period, reach and timing each way
 │   ├── site.rs         # Building site: ground that lets go, pinned struts, crane hook (Fabric::site)
 │   └── fabric_sampler.rs
 │
@@ -420,12 +421,9 @@ Important integration tests:
   cables with the wind from five directions. `Fabric::wind` is `None` in
   every build, so the wind never changes one.
 - `src/fabric/quake.rs` — `medium_headless_hug_rides_the_wobble_table`:
-  Quake pressed once, it evolves and keeps more than one cue, unlike one
-  another; Demo plays them while evolving waits; pressed again the drums
-  go back to their middles and the piece stands where it stood. The ignored
-  `evolve_wobble_cues` (`PROBE` the fabric, `TRIES` how many) prints the
-  kept cues as DMX loops for the electronics, the deck's and piece's mass,
-  and how far each cue's motors wind.
+  its Autoquake switched on as the Quake button does, it listens, tries
+  moves and finds a signature; switched off, the drums go back to their
+  middles and the piece stands where it stood.
   The table is a hexagonal deck hung on three ties, so it sways and twists
   but can't tilt. An elastic ring of six segments runs round it at the
   ties' radius (`quake::ring`): from each hook's foot, where its tie is
@@ -449,55 +447,42 @@ Important integration tests:
   land (`Quake::fit`); unless the plan chooses its table, in its own
   `scale`s so it grows with the piece (`FabricDimensions::with_table`:
   Headless Hug, Open Claw, Water Strider; the ignored `measure_tables` tells
-  how far each piece's feet reach). The motors play cues
-  (`src/fabric/cue.rs`), smooth swings only: one period, and for each of
-  the deck's ways of moving, side, fore and twist, a reach and a timing
-  within the swing (`Cue::drums` turns them into the motors'), perhaps
-  swinging a few times and then holding still while the piece rings on
-  (`Cue::pulsing`). From those numbers the electronics' loop is made: DMX
-  frames, 44 a second, each three values, one a drum, 128 its middle,
-  `PER_VALUE` of ring each (20 mm either way), none faster than
-  `TOP_SPEED`.
-  It evolves them: from seeds rocking side to side, fore and aft, on a
-  diagonal and twisting, circling, swaying and twisting by turns, and
-  pulsing, at a spread of speeds, by changing the period, a way's reach
-  or timing, the sway's direction or the pulsing, and by taking a way or
-  the period from another cue, none the drums couldn't follow
-  (`Cue::followable`), out of sight: each tried
-  `TRYING` on a copy of the piece as it stood when Quake was pressed,
-  `ROUND` side by side on their own threads (one after another on the
-  web), about eight tries a second. It watches every joint, no sensors
-  chosen: each is scored for the joint swinging most swinging about
-  `EXPRESSIVE` against the deck, less for the drums' work (`EFFORT`) and
-  for quick sway (`HASTE`, against every joint's speed over how far it
-  moves), so the slower sways win; it
-  keeps the best of each kind of swing (`Quake::alike` under `DISTINCT`,
-  every joint's way through the loop, wherever it starts), at most
-  `KEPT`, evolving on until Quake is pressed again. A gallery piece's cues are evolved
-  tuned instead (`Quake::tune`) to its own swings on its table, measured
-  by the ignored `ring_down_gallery_pieces` (a kick each way, then the
-  ring-down heard): seeded at each, the best kept at each (within `BAND`),
-  so each piece has its own slow and quick movements, not the deck's. The piece itself only
-  plays: each find (a new kind, or one `NOTABLE` better) `SHOWING`, else
-  the kept in turn, `SHOWING` each, every one from rest: between cues the
-  piece and the deck are put back as they stood when Quake was pressed
-  (`Rest`), still. Stopping, the drums go back to their middles gently
-  (`RETURNING`). Demo, shown only while it quakes,
-  plays the kept in turn, `PLAYING` each, evolution waiting meanwhile, then
-  evolves on. After every round that changes what is kept, the kept cues are written to
-  `cues/<fabric>.txt` (native only; `quake::cues_file`), one a line: its
-  numbers (`Cue::numbers`, read back by `Cue::parse`) and then its DMX
-  frames, after `|`s, and tried first the next time Quake is pressed, so
-  evolution carries on from them. The kept cues are named A to F by where they are kept; the
-  subtitle names the one playing, with what the drums are told
-  (`Cue::describe`), the joint it moves most and which way (side, up,
-  fore, or two of them: `R62 side+up`). While Quake runs nothing can be
-  selected, and the right of the screen tells how the evolution goes
-  (`Quake::report`): the round, how many tried, rounds since a find, the
-  cues kept with score, swing and joint, and what plays. A cue reads:
-  `A 0.77s side 8 twist 5 +0.25 x3+2s` swings every 0.77 s, the deck
-  8 mm either side and twisting 5 mm either way at the drums, a quarter
-  swing later, three times, then holds still for 2 s.
+  how far each piece's feet reach).
+  The drums are driven only by the table's Autoquake
+  (`src/fabric/autoquake.rs`), what would run on its own small computer: it
+  hears one or two accelerometers at strut middles (`Accelerometer`; the
+  gallery chooses them per piece, `Station::accelerometers`, the Quake
+  button takes the highest strut and one far from it,
+  `Accelerometer::chosen`), read `SAMPLING` times a second, and tells the
+  drums where to go a DMX frame at a time. It never sees the fabric. It
+  listens first: a quick kick of the deck side, fore and twisting, each
+  heard ringing down for the piece's own swings. Then it tries moves at
+  each swing (`Cue`s), turning each up or down until its sensors swing
+  `SWING`, drawing the figure each sensor makes, and keeps as its
+  signature at most `SIGNATURE` moves it can tell apart (`DISTINCT`), those
+  the piece swings to most readily for the drums' reach. It plays them in
+  turn, `SHOWING` each, letting the piece ring still between, and now and
+  then (`EXPLORING`) tries a variation of one instead, keeping it if the
+  piece answers it more readily or it is unlike the others. Its memory is
+  small: the signature and the last `TRIED_KEPT` moves tried. Every
+  `RELISTEN` seconds, or if it found no signature, it listens again and
+  chooses its signature afresh from moves at the swings it hears then and
+  its signature moves tried again. On native the Quake button's Autoquake
+  keeps its signature in `autoquake/<fabric>.txt` (not in git;
+  `autoquake::memory_file`), each move described, its numbers
+  (`Cue::numbers`, read back by `Cue::parse`) and its DMX frames, and
+  switched on again tries only those after listening. A cue is one
+  period and, for each of the deck's ways, side, fore and twist, a reach
+  and a timing (`Cue::drums` turns them into the motors'), perhaps a few
+  swings and then still (`pulse`); as DMX, frames 44 a second, each three
+  values, 128 a drum's middle, `PER_VALUE` of ring each (20 mm either
+  way), none faster than `TOP_SPEED` (`Cue::followable`). `Cue::describe`
+  reads `0.77s side 8 twist 5 +0.25 x3+2s`: every 0.77 s, the deck 8 mm
+  either side and twisting 5 mm either way at the drums, a quarter swing
+  later, three times, then still for 2 s. While it runs nothing can be
+  selected; the subtitle tells what it is doing and the right of the
+  screen what it has learned (`Autoquake::report`). Switched off, the
+  drums go back to their middles gently (`RETURNING`).
   The piece's feet go with the deck and pull on it. It is drawn with its
   mechanism showing: at alternate corners (`HANG_CORNERS`, one behind the
   piece and two before it, so the table has its mirror symmetry and it
@@ -508,12 +493,14 @@ Important integration tests:
   of its build); the Quake button is shown only for Medium. Open Claw and
   Halo by Crane are built turned (`FabricDimensions::table_turn`) to stand
   a foot over each hanger.
-- `src/gallery.rs` — `quakers_hear_their_pieces_swing`: each gallery
-  piece's Quaker (`src/fabric/quaker.rs`, to replace the cue search: it
-  sees only one or two accelerometers at strut middles, `Station::quaker`,
-  and sends the drums DMX) kicks the deck each way and, from its sensors
-  alone, hears the piece's own swings. The ignored `place_quaker_sensors`
-  chooses the struts; `ring_down_gallery_pieces` finds the swings.
+- `src/gallery/tests.rs` — `autoquakes_hear_their_pieces_swing`: each
+  gallery piece's Autoquake kicks the deck each way and, from its
+  sensors alone, hears the piece's own swings (`Station::resonances`,
+  found by the ignored `ring_down_gallery_pieces`, which watches every
+  joint ring down after each kick and prints each swing's strength; one
+  near 0.54 s on every piece is the table's own). The ignored
+  `autoquakes_find_signatures` and `autoquakes_keep_learning` run each a
+  long while; `measure_gallery_loudness` how loud each piece's drums play.
 - `src/fabric_smoke_test.rs` — `test_all_fabrics_build_medium`: every plan
   builds at Medium too, about 1.5 m tall, on its table.
 - `src/water_strider.rs` — `water_strider_is_buildable`: Water Strider's connectors
@@ -529,17 +516,16 @@ Important integration tests:
 # Native:
 cargo run --release -- --fabric "Halo by Crane"
 
-# Medium, on the wobble table (Quake starts its motor):
+# Medium, on the wobble table (Quake switches its Autoquake on):
 cargo run --release -- --fabric "Headless Hug" --size medium
 
 # The gallery: Open Claw, Headless Hug and Water Strider at Medium, with Halo by Crane and Swagger, each built in view on its table, lit from the start, one after another, each growing and shaped in `GROWING` (5 s) whatever its own time (`growing` on its station), pretensioned at `PRETENSING_PACE`, falling in real time, the next begun as it lands while it settles at `SETTLING_PACE`, Swagger first and then round the room, watched from the middle where the walk starts, looking at Swagger from the first frame, the view swinging to each in turn and at the end backing off to the far wall to see them all (until the visitor moves); at home, where alone Take the tour shows, a quiet half minute (`IDLE`), counted down in two digits on it, starts the tour, the button gone meanwhile and any move stopping it; the far wall is home, where the show and a tour end (each piece once, `TOUR_STAY` each) and where Stop the tour goes back to, in mid-air (each seed placed so its build is as far from the deck as from the ceiling; Swagger's moved across so it lands centred), the five tables alike, 1.4 m to the corners (Water Strider made smaller to fit), at the corners of a pentagon, each facing its middle, a cable run on the floor joining them and off to the wall; a sign at the front of each deck with the piece's name (`wgpu/sign_renderer.rs`); a Tour button walks from piece to piece, a click on a piece walks there (Swagger a ten-twist column, not vulcanized, its foot frozen to the
 # deck, loose enough to arch over until its top twist lies flat), a quarter taller, each on its
-# table playing its cues in turn, evolved at its size (`cues/gallery/`, by the ignored
-# `evolve_gallery_cues`; to swing about 60 mm, slowly; Open Claw keeps a fiftieth of its pretension, Headless Hug and Water Strider a quarter, to sway, Halo by Crane all of it; `measure_gallery_motion` tells how each moves),
+# table quaked by its own Autoquake from when it stands (Open Claw keeps a fiftieth of its pretension, Headless Hug and Water Strider a quarter, to sway, Halo by Crane all of it),
 # in a dark room 18 × 26 m walked through smoothly, as on a gimbal (two-finger swipe walks and turns, pinch rises and sinks, drag looks, or the arrows; on a touch screen a tap presses or picks, one finger looks, two pinch), tables skirted in
 # velvet, a spot in each deck throwing the piece's shadow up on the
-# ceiling (shadow maps, `wgpu/shadow_renderer.rs`), each playing a groove from
-# movement sensors on its joints, heard near it (`gallery/sound.rs`), a Sound on / Sound off button
+# ceiling (shadow maps, `wgpu/shadow_renderer.rs`), its drums playing quakes and
+# bells as they turn, heard near it (`gallery/sound.rs`), a Sound on / Sound off button
 # starting it (on the web only so, the browser wanting the visitor's own press) or silencing it; Esc quits:
 cargo run --release -- --gallery
 

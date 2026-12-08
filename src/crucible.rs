@@ -10,7 +10,11 @@ use crate::crucible_context::CrucibleContext;
 use crate::fabric::physics::presets::{ANIMATING, VIEWING};
 use crate::fabric::physics::Physics;
 use crate::fabric::physics_tester::PhysicsTester;
-use crate::fabric::quake;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::fabric::autoquake;
+#[cfg(target_arch = "wasm32")]
+use crate::fabric::autoquake::Autoquake;
+use crate::fabric::autoquake::{Accelerometer, Autoquaking};
 use crate::fabric::wind::Wind;
 use crate::fabric::Fabric;
 use glam::Vec3;
@@ -401,22 +405,19 @@ impl Crucible {
             }
             CrucibleAction::Quake => {
                 let fabric = &mut *context.fabric;
-                let age = fabric.age;
-                let piece = fabric.quake.as_ref().is_some_and(|quake| !quake.running()).then(|| (fabric.clone(), context.physics.clone()));
+                let sensors = Accelerometer::chosen(fabric);
+                let now = fabric.age.as_duration().as_secs_f32();
+                #[cfg(not(target_arch = "wasm32"))]
+                let autoquaking = Autoquaking::keeping_in(autoquake::memory_file(&fabric.name), sensors, now);
+                #[cfg(target_arch = "wasm32")]
+                let autoquaking = Autoquaking::new(Autoquake::new(), sensors, now);
                 if let Some(quake) = &mut fabric.quake {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let memory = Some(quake::cues_file(&fabric.name));
-                    #[cfg(target_arch = "wasm32")]
-                    let memory = None;
-                    quake.advance(age, piece, memory);
+                    if quake.running() {
+                        quake.stop();
+                    } else {
+                        quake.start(autoquaking);
+                    }
                     fabric.unfreeze();
-                }
-            }
-            QuakeDemo => {
-                let fabric = &mut *context.fabric;
-                let age = fabric.age;
-                if let Some(quake) = &mut fabric.quake {
-                    quake.demo(age);
                 }
             }
             Assemble => match &mut self.stage {

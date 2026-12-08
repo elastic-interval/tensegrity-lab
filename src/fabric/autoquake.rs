@@ -1,4 +1,4 @@
-//! The Quaker: what would run on a piece's own small computer, prompting
+//! The Autoquake: what would run on a piece's own small computer, prompting
 //! the gestures the piece makes on its wobble table. It knows only what
 //! such a computer could: one or two accelerometers, each mounted at the
 //! middle of a strut, read `SAMPLING` times a second, and it tells the
@@ -9,15 +9,26 @@
 //! piece's own swings. Then it tries moves at each, and as each plays
 //! steadily, draws the figure each sensor makes, like a pen in space. Of
 //! those, the largest it can tell apart are its signature moves, and it
-//! plays them in turn, letting the piece ring still between.
+//! plays them in turn, letting the piece ring still between. Now and then
+//! it tries a variation of one instead, and keeps it if the piece swings to
+//! it more readily, or if it is a move unlike the others.
+//!
+//! Its memory is small: its signature, at most `SIGNATURE` moves, and the
+//! last `TRIED_KEPT` moves it tried. Every `RELISTEN` seconds it listens
+//! again, in case the piece has changed, and chooses its signature afresh
+//! from moves at the swings it hears then and its signature moves tried
+//! again. Switched on remembering a signature (`remembering`), it tries
+//! only those moves after listening, and so is playing within minutes.
 
 use crate::fabric::cue::{Cue, Ways, DMX_RATE, FORE, SIDE, TWIST, ZERO};
+use crate::fabric::interval::Interval;
 use crate::fabric::{Fabric, JointKey};
 use crate::units::{Unit, EARTH_GRAVITY};
 use glam::{Quat, Vec3};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::f32::consts::TAU;
+use std::path::{Path, PathBuf};
 
 /// Accelerometer readings a second.
 pub const SAMPLING: f32 = 200.0;
@@ -50,6 +61,24 @@ impl Accelerometer {
         Some(Accelerometer { ends: (strut.alpha_key, strut.omega_key), rest: rest.normalize(), velocity: None })
     }
 
+    /// Two for a piece without struts chosen for them: on the strut
+    /// highest up, where the piece swings most, and on the strut in its
+    /// upper half farthest from that one, to feel another part of it.
+    pub fn chosen(fabric: &Fabric) -> Vec<Accelerometer> {
+        let middle = |strut: &&Interval| (fabric.joints[strut.alpha_key].location + fabric.joints[strut.omega_key].location) / 2.0;
+        let struts: Vec<&Interval> = fabric.intervals.values().filter(|interval| interval.is_push_interval()).collect();
+        let Some(highest) = struts.iter().max_by(|a, b| middle(a).y.total_cmp(&middle(b).y)) else {
+            return Vec::new();
+        };
+        let top = middle(highest);
+        let other = struts.iter().filter(|strut| middle(strut).y > top.y / 2.0).max_by(|a, b| middle(a).distance(top).total_cmp(&middle(b).distance(top)));
+        let on = |strut: &Interval| {
+            let rest = fabric.joints[strut.omega_key].location - fabric.joints[strut.alpha_key].location;
+            Accelerometer { ends: (strut.alpha_key, strut.omega_key), rest: rest.normalize(), velocity: None }
+        };
+        std::iter::once(*highest).chain(other.copied().filter(|other| !std::ptr::eq(*other, *highest))).map(on).collect()
+    }
+
     /// What it reads now, `dt` after its last reading, in its own axes.
     pub fn read(&mut self, fabric: &Fabric, dt: f32, random: &mut ChaCha8Rng) -> Vec3 {
         let (alpha, omega) = (&fabric.joints[self.ends.0], &fabric.joints[self.ends.1]);
@@ -73,7 +102,7 @@ fn noise(random: &mut ChaCha8Rng) -> f32 {
     NOISE * (-2.0 * a.ln()).sqrt() * (TAU * b).cos()
 }
 
-/// What the Quaker is doing: waiting to begin, kicking the deck one way and
+/// What the Autoquake is doing: waiting to begin, kicking the deck one way and
 /// listening, trying one of its moves, playing one of its signature moves,
 /// its signature found, or now and then instead trying a variation of one,
 /// the signature move to play after it said.
@@ -296,9 +325,13 @@ pub const DISTINCT: f32 = 0.6;
 /// share of `SWING`, and there are at most so many.
 const SEEN: f32 = 0.5;
 pub const SIGNATURE: usize = 5;
+/// It remembers this many of the moves it tried last.
+const TRIED_KEPT: usize = 48;
+/// It listens again after playing this long, seconds.
+const RELISTEN: f32 = 600.0;
 
 #[derive(Clone, Debug)]
-pub struct Quaker {
+pub struct Autoquake {
     doing: Doing,
     since: f32,
     playing: Option<Cue>,
@@ -319,17 +352,23 @@ pub struct Quaker {
     trial: Option<Cue>,
     learned: usize,
     random: ChaCha8Rng,
+    /// The signature it was switched on remembering, to try first; when it
+    /// last finished listening; and how many times its signature has
+    /// changed, for whoever keeps it.
+    remembered: Vec<Cue>,
+    listened_at: f32,
+    revision: usize,
 }
 
-impl Default for Quaker {
+impl Default for Autoquake {
     fn default() -> Self {
-        Quaker::new()
+        Autoquake::new()
     }
 }
 
-impl Quaker {
-    pub fn new() -> Quaker {
-        Quaker {
+impl Autoquake {
+    pub fn new() -> Autoquake {
+        Autoquake {
             doing: Doing::Waiting,
             since: 0.0,
             playing: None,
@@ -343,7 +382,15 @@ impl Quaker {
             trial: None,
             learned: 0,
             random: ChaCha8Rng::seed_from_u64(11),
+            remembered: Vec::new(),
+            listened_at: 0.0,
+            revision: 0,
         }
+    }
+
+    /// Switched on remembering the signature `cues`, kept from before.
+    pub fn remembering(cues: Vec<Cue>) -> Autoquake {
+        Autoquake { remembered: cues, ..Autoquake::new() }
     }
 
     /// Readings from its sensors at `now`, seconds since it was switched on.
@@ -362,16 +409,23 @@ impl Quaker {
                     match way + 1 {
                         next @ 1..=2 => self.kick(now, next),
                         _ => {
-                            let drivable = |period: &f32| (DRIVABLE.0..=DRIVABLE.1).contains(period);
-                            let swings: Vec<f32> = self.swings(SWINGS + 3).into_iter().filter(drivable).take(SWINGS).collect();
-                            self.moves = swings.iter().flat_map(|&period| moves(period)).collect();
+                            self.listened_at = now;
+                            self.moves = if self.remembered.is_empty() {
+                                let drivable = |period: &f32| (DRIVABLE.0..=DRIVABLE.1).contains(period);
+                                let swings: Vec<f32> = self.swings(SWINGS + 3).into_iter().filter(drivable).take(SWINGS).collect();
+                                let signed = self.signature.iter().map(|signed| signed.cue.clone());
+                                swings.iter().flat_map(|&period| moves(period)).chain(signed).collect()
+                            } else {
+                                std::mem::take(&mut self.remembered)
+                            };
+                            self.tried.clear();
                             self.next_move(now, 0);
                         }
                     }
                 }
             }
             Doing::Trying(index) => match self.trial(elapsed, dt, readings) {
-                Trial::Drawn(tried) => self.tried.push(tried),
+                Trial::Drawn(tried) => self.keep_tried(tried),
                 Trial::Rested => self.next_move(now, index + 1),
                 Trial::Going => {}
             },
@@ -382,7 +436,11 @@ impl Quaker {
                 if elapsed >= SHOWING && self.playing.is_some() {
                     self.playing = None;
                 } else if elapsed >= SHOWING + RESTING {
-                    if self.random.gen_bool(EXPLORING) {
+                    // With no signature found, or after a while, it listens again.
+                    if self.signature.is_empty() || now - self.listened_at >= RELISTEN {
+                        self.heard.clear();
+                        self.kick(now, 0);
+                    } else if self.random.gen_bool(EXPLORING) {
                         self.explore(now, index + 1);
                     } else {
                         self.show(now, index + 1);
@@ -450,7 +508,7 @@ impl Quaker {
     /// least readily if it is readier; like one of them, it takes that
     /// one's place if the piece swings to it more readily.
     fn consider(&mut self, found: Move) {
-        self.tried.push(found.clone());
+        self.keep_tried(found.clone());
         if found.figure.size() < SEEN * SWING {
             return;
         }
@@ -475,6 +533,20 @@ impl Quaker {
             _ => false,
         };
         self.learned += replaced as usize;
+        self.revision += replaced as usize;
+    }
+
+    /// A move tried, remembered among the last `TRIED_KEPT`.
+    fn keep_tried(&mut self, tried: Move) {
+        if self.tried.len() == TRIED_KEPT {
+            self.tried.remove(0);
+        }
+        self.tried.push(tried);
+    }
+
+    /// How many times its signature has been chosen or changed.
+    pub fn revision(&self) -> usize {
+        self.revision
     }
 
     /// How many times what it found playing has changed its signature.
@@ -507,6 +579,7 @@ impl Quaker {
             }
             None => {
                 self.signature = signature(&self.tried);
+                self.revision += 1;
                 self.show(now, 0);
             }
         }
@@ -537,6 +610,35 @@ impl Quaker {
         }
     }
 
+    /// What it has learned, for the side of the screen: what it does, the
+    /// swings it heard, and its signature moves, with how far each swings
+    /// its sensors.
+    pub fn report(&self) -> String {
+        let mut lines = vec![format!("Autoquake: {}", self.stage())];
+        let swings: Vec<String> = self.swings(SWINGS).iter().map(|period| format!("{period:.2}s")).collect();
+        if !swings.is_empty() {
+            lines.push(format!("Swings heard: {}", swings.join(" ")));
+        }
+        lines.push(String::new());
+        lines.push("Signature:".to_string());
+        if self.signature.is_empty() {
+            lines.push("none yet".to_string());
+        }
+        for (index, signed) in self.signature.iter().enumerate() {
+            let marker = if self.doing == Doing::Playing(index) { "→ " } else { "" };
+            lines.push(format!("{marker}{} {}  {:.0} mm", (b'A' + index as u8) as char, signed.cue.describe(), signed.figure.size() * 1000.0));
+        }
+        lines.push(String::new());
+        lines.push(format!("Changed {} times by exploring,", self.learned));
+        lines.push(format!("{} moves remembered", self.tried.len()));
+        lines.join("\n")
+    }
+
+    /// The cues of its signature moves, to keep for next time.
+    pub fn signature_cues(&self) -> Vec<Cue> {
+        self.signature.iter().map(|signed| signed.cue.clone()).collect()
+    }
+
     /// Whether it has found its signature.
     pub fn signed(&self) -> bool {
         matches!(self.doing, Doing::Playing(_) | Doing::Exploring(_))
@@ -547,7 +649,7 @@ impl Quaker {
         &self.signature
     }
 
-    /// Every move it tried.
+    /// The moves it tried last, at most `TRIED_KEPT`.
     pub fn tried(&self) -> &[Move] {
         &self.tried
     }
@@ -658,20 +760,55 @@ pub fn peaks(power: &[f32], most: usize) -> Vec<usize> {
     peaks
 }
 
-/// A Quaker at work on a piece: its sensors, and when it was switched on.
+/// Where the signature of the piece `name` is kept between runs, as a real
+/// Autoquake would keep it in its own memory.
+pub fn memory_file(name: &str) -> PathBuf {
+    PathBuf::from("autoquake").join(format!("{}.txt", name.to_lowercase().replace(' ', "-")))
+}
+
+/// The signature kept in `path`, if any: each line a move, its cue's
+/// numbers after the first `|`.
+pub fn remembered(path: &Path) -> Vec<Cue> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    text.lines().filter(|line| !line.starts_with('#')).filter_map(|line| Cue::parse(line.split('|').nth(1)?)).collect()
+}
+
+/// Keep `autoquake`'s signature in `path`: each move described, its cue's
+/// numbers, and its DMX frames, for the electronics.
+fn remember(path: &Path, autoquake: &Autoquake) {
+    let mut text = String::from("# An Autoquake's signature, kept between runs and tried first next time.\n");
+    text += "# what it is | its numbers: period, each way mm at the drums @ when, x swings + held | DMX frames, 44 a second, 128 the middles\n";
+    for cue in autoquake.signature_cues() {
+        text += &format!("{} | {} | {}\n", cue.describe(), cue.numbers(), cue.written());
+    }
+    let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(path, text));
+    if let Err(error) = written {
+        eprintln!("Couldn't keep the signature in {}: {error}", path.display());
+    }
+}
+
+/// An Autoquake at work on a piece: its sensors, when it was switched on,
+/// and where it keeps its signature, if anywhere.
 #[derive(Clone, Debug)]
-pub struct Quaking {
-    pub quaker: Quaker,
+pub struct Autoquaking {
+    pub autoquake: Autoquake,
     sensors: Vec<Accelerometer>,
     random: ChaCha8Rng,
     on: f32,
     sampled: f32,
     framed: (f32, [u8; 3], [u8; 3]),
+    memory: Option<(PathBuf, usize)>,
 }
 
-impl Quaking {
-    pub fn new(quaker: Quaker, sensors: Vec<Accelerometer>, now: f32) -> Quaking {
-        Quaking { quaker, sensors, random: ChaCha8Rng::seed_from_u64(7), on: now, sampled: now, framed: (now, [ZERO; 3], [ZERO; 3]) }
+impl Autoquaking {
+    pub fn new(autoquake: Autoquake, sensors: Vec<Accelerometer>, now: f32) -> Autoquaking {
+        Autoquaking { autoquake, sensors, random: ChaCha8Rng::seed_from_u64(7), on: now, sampled: now, framed: (now, [ZERO; 3], [ZERO; 3]), memory: None }
+    }
+
+    /// Switched on with the signature kept in `path`, keeping it there.
+    pub fn keeping_in(path: PathBuf, sensors: Vec<Accelerometer>, now: f32) -> Autoquaking {
+        let autoquake = Autoquake::remembering(remembered(&path));
+        Autoquaking { memory: Some((path, 0)), ..Autoquaking::new(autoquake, sensors, now) }
     }
 
     /// A tick of the piece at `now`: its sensors read when it is time, and
@@ -681,10 +818,16 @@ impl Quaking {
             let dt = now - self.sampled;
             self.sampled = now;
             let readings: Vec<Vec3> = self.sensors.iter_mut().map(|sensor| sensor.read(fabric, dt, &mut self.random)).collect();
-            self.quaker.hear(now - self.on, &readings);
+            self.autoquake.hear(now - self.on, &readings);
+            if let Some((path, kept)) = &mut self.memory {
+                if *kept != self.autoquake.revision() {
+                    *kept = self.autoquake.revision();
+                    remember(path, &self.autoquake);
+                }
+            }
         }
         if now - self.framed.0 >= 1.0 / DMX_RATE {
-            self.framed = (now, self.framed.2, self.quaker.frame(now - self.on));
+            self.framed = (now, self.framed.2, self.autoquake.frame(now - self.on));
         }
     }
 

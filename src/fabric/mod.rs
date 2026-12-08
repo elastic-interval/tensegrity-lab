@@ -76,7 +76,7 @@ pub mod symmetrize;
 pub mod vulcanize;
 pub mod cue;
 pub mod quake;
-pub mod quaker;
+pub mod autoquake;
 pub mod site;
 pub mod wind;
 

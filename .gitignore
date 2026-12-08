@@ -22,3 +22,6 @@ baked*
 # (scripts/blender/<piece>.py), and the renders for proposals
 /blender/
 /renders/
+
+# What each Autoquake keeps between runs (src/fabric/autoquake.rs)
+/autoquake/

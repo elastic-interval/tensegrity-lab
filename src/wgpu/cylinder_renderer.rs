@@ -26,7 +26,7 @@ use wgpu::util::DeviceExt;
 // Cables too short to build as cables (`ConnectorSystem::short_cables`):
 // they need solid links instead, and must never slip through unnoticed.
 const SHORT_CABLE_COLOR: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
-/// A Quaker's sensor on a strut: a sleeve a little thicker and greyer
+/// An Autoquake's sensor on a strut: a sleeve a little thicker and greyer
 /// than the strut, only a clue.
 const SENSOR_RADIUS: f32 = 0.007;
 const SENSOR_COLOR: [f32; 4] = [0.72, 0.72, 0.74, 1.0];

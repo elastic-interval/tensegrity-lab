@@ -723,7 +723,7 @@ impl FabricPlanExecutor {
         if let Some(mut quake) = self.fabric.quake.take() {
             quake.fit(&self.fabric);
             if !quake.mounted() {
-                quake.mount(&self.fabric);
+                quake.mount();
             }
             self.fabric.quake = Some(quake);
         }

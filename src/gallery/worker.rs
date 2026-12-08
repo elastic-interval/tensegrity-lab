@@ -4,7 +4,7 @@
 //!
 //! The room's side is an `Away`; the worker's is `serve`, run by the
 //! `gallery_worker` binary. They speak in words, `begin <station>` and
-//! `step <ticks> <seconds>`, and the worker answers each step with the
+//! `step <ticks>`, and the worker answers each step with the
 //! bytes of its `Seen`, and once, when it is ready to listen, `ready`.
 
 use super::{Seen, Simulation};
@@ -22,7 +22,7 @@ const MOST_OWED: usize = 5000;
 
 /// A piece in a worker of its own, as the room holds it: whether it is
 /// listening yet, whether the piece has been begun there, and whether a
-/// step is under way; the ticks and seconds owed it meanwhile; and what it
+/// step is under way; the ticks owed it meanwhile; and what it
 /// last answered, the beats felt in every answer since kept.
 pub struct Away {
     worker: Worker,
@@ -30,7 +30,7 @@ pub struct Away {
     ready: Rc<Cell<bool>>,
     begun: bool,
     busy: Rc<Cell<bool>>,
-    owed: (usize, f32),
+    owed: usize,
     answered: Rc<RefCell<Option<Seen>>>,
     _listening: Closure<dyn FnMut(MessageEvent)>,
 }
@@ -61,24 +61,24 @@ impl Away {
             })
         };
         worker.set_onmessage(Some(listening.as_ref().unchecked_ref()));
-        Some(Away { worker, station, ready, begun: false, busy, owed: (0, 0.0), answered, _listening: listening })
+        Some(Away { worker, station, ready, begun: false, busy, owed: 0, answered, _listening: listening })
     }
 
-    /// `ticks` and `seconds` further: asked for now, with any owed, unless
-    /// it is still busy with the last.
-    pub fn advance(&mut self, ticks: usize, seconds: f32) {
+    /// `ticks` further: asked for now, with any owed, unless it is still
+    /// busy with the last.
+    pub fn advance(&mut self, ticks: usize) {
         if !self.ready.get() {
             return;
         }
         if !self.begun {
             self.begun = self.worker.post_message(&format!("begin {}", self.station).into()).is_ok();
         }
-        self.owed = ((self.owed.0 + ticks).min(MOST_OWED), self.owed.1 + seconds);
+        self.owed = (self.owed + ticks).min(MOST_OWED);
         if self.busy.get() {
             return;
         }
-        let (ticks, seconds) = std::mem::take(&mut self.owed);
-        if self.worker.post_message(&format!("step {ticks} {seconds}").into()).is_ok() {
+        let ticks = std::mem::take(&mut self.owed);
+        if self.worker.post_message(&format!("step {ticks}").into()).is_ok() {
             self.busy.set(true);
         }
     }
@@ -110,9 +110,9 @@ pub fn serve() {
         let mut simulation = simulation.borrow_mut();
         match words[..] {
             ["begin", station] => *simulation = station.parse().ok().map(Simulation::begun),
-            ["step", ticks, seconds] => {
+            ["step", ticks] => {
                 if let Some(simulation) = simulation.as_mut() {
-                    simulation.advance(ticks.parse().unwrap_or(0), seconds.parse().unwrap_or(0.0));
+                    simulation.advance(ticks.parse().unwrap_or(0));
                     let bytes = simulation.seen().encode();
                     let _ = answering.post_message(&js_sys::Uint8Array::from(&bytes[..]));
                 }

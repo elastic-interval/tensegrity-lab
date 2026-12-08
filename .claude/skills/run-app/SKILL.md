@@ -47,8 +47,7 @@ stands (Viewing).
 | Button | Does |
 |---|---|
 | Wind | Large only. Cycling: from the front, the side, behind, then off (`src/fabric/wind.rs`) |
-| Quake / Stop quake | Medium only. Evolves cues for the wobble table's three motors, which wind its elastic ring to swing the deck: smooth swings, each a period and a reach and timing for side, fore and twist, played as DMX loops. Tried on copies of the piece, eight at a time out of sight, while the piece plays each find; it evolves on until pressed again (`src/fabric/quake.rs`, `src/fabric/cue.rs`) |
-| Demo | While Quake runs. Plays the kept cues A–F in turn, 15 s each, evolution waiting, then evolves on |
+| Quake / Stop quake | Medium only. Switches the wobble table's Autoquake on or off: hearing only two strut accelerometers, it kicks the deck to hear the piece's swings, tries moves at them, then plays the signature moves it found, exploring variations now and then; the right of the screen shows what it has learned. Its signature is kept in `autoquake/<fabric>.txt` for next time (`src/fabric/autoquake.rs`, `src/fabric/quake.rs`) |
 | Take apart | Large only. Headless Hug and Open Claw: taken apart strut by strut on a crane hook, then straight away put together again, in real time (`src/build/assembly.rs`) |
 | Start / Stop animation | Large only. The animation |
 | Fast-forward / Slow | Large only. Ten times real time, or back to it: the build, the animation, taking apart |

@@ -28,10 +28,8 @@ pub enum CrucibleAction {
     CentralizeFabric(Option<Meters>),
     /// Step the wind: from the front, the side, behind, then off.
     CycleWind,
-    /// Start the wobble table evolving cues, or stop it.
+    /// Switch the wobble table's Autoquake on, or off.
     Quake,
-    /// Play the wobble table's kept cues in turn, then evolve on.
-    QuakeDemo,
     /// Take the standing figure apart strut by strut, or put it together again.
     Assemble,
     ClearSelection,
