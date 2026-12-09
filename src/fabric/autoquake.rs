@@ -17,8 +17,10 @@
 //! last `TRIED_KEPT` moves it tried. Every `RELISTEN` seconds it listens
 //! again, in case the piece has changed, and chooses its signature afresh
 //! from moves at the swings it hears then and its signature moves tried
-//! again. Switched on remembering a signature (`remembering`), it tries
-//! only those moves after listening, and so is playing within minutes.
+//! again. Switched on remembering a signature, or moves at the piece's own
+//! swings (`remembering`, `moves_at`), it tries those moves at once, without
+//! listening first, and so is playing within seconds; it first listens
+//! `RELISTEN` seconds later.
 
 use crate::fabric::cue::{Cue, Ways, DMX_RATE, FORE, SIDE, TWIST, ZERO};
 use crate::fabric::interval::Interval;
@@ -352,7 +354,7 @@ pub struct Autoquake {
     trial: Option<Cue>,
     learned: usize,
     random: ChaCha8Rng,
-    /// The signature it was switched on remembering, to try first; when it
+    /// The moves it was switched on knowing, to try first; when it
     /// last finished listening; and how many times its signature has
     /// changed, for whoever keeps it.
     remembered: Vec<Cue>,
@@ -398,6 +400,12 @@ impl Autoquake {
         let elapsed = now - self.since;
         let dt = (now - std::mem::replace(&mut self.heard_at, now)).max(0.0);
         match self.doing {
+            // Knowing what to try, it tries it at once, and listens later.
+            Doing::Waiting if elapsed >= STILL && !self.remembered.is_empty() => {
+                self.listened_at = now;
+                self.moves = std::mem::take(&mut self.remembered);
+                self.next_move(now, 0);
+            }
             Doing::Waiting if elapsed >= STILL => self.kick(now, 0),
             Doing::Kicking(way) => {
                 let listening = self.heard.last_mut().unwrap();
@@ -676,6 +684,13 @@ impl Autoquake {
 /// The moves tried at a swing every `period`: swaying side to side, fore
 /// and aft, twisting and circling; and jolting, a kick at the start of each
 /// swing and then still, side, fore and twisting, as quakes do.
+/// The moves it would try at the piece's own swings, `periods`, those the
+/// drums can drive.
+pub fn moves_at(periods: &[f32]) -> Vec<Cue> {
+    let drivable = |period: &&f32| (DRIVABLE.0..=DRIVABLE.1).contains(*period);
+    periods.iter().filter(drivable).take(SWINGS).flat_map(|&period| moves(period)).collect()
+}
+
 fn moves(period: f32) -> Vec<Cue> {
     let swaying = [(SIDE, [0.0; 3]), (FORE, [0.0; 3]), (TWIST, [0.0; 3]), ([0.7, 0.7, 0.0], [0.0, 0.25, 0.0])];
     let swaying = swaying.into_iter().map(|(way, timing)| Cue::new(period, way.map(|each| each * REACH), timing, None));
@@ -769,13 +784,21 @@ pub fn memory_file(name: &str) -> PathBuf {
 /// The signature kept in `path`, if any: each line a move, its cue's
 /// numbers after the first `|`.
 pub fn remembered(path: &Path) -> Vec<Cue> {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
+    recalled(&std::fs::read_to_string(path).unwrap_or_default())
+}
+
+/// The signature kept as `text`, as `remember` writes it.
+pub fn recalled(text: &str) -> Vec<Cue> {
     text.lines().filter(|line| !line.starts_with('#')).filter_map(|line| Cue::parse(line.split('|').nth(1)?)).collect()
 }
 
 /// Keep `autoquake`'s signature in `path`: each move described, its cue's
-/// numbers, and its DMX frames, for the electronics.
+/// numbers, and its DMX frames, for the electronics; none kept while it
+/// has no signature, so as not to forget the last.
 fn remember(path: &Path, autoquake: &Autoquake) {
+    if autoquake.signature.is_empty() {
+        return;
+    }
     let mut text = String::from("# An Autoquake's signature, kept between runs and tried first next time.\n");
     text += "# what it is | its numbers: period, each way mm at the drums @ when, x swings + held | DMX frames, 44 a second, 128 the middles\n";
     for cue in autoquake.signature_cues() {
@@ -807,8 +830,12 @@ impl Autoquaking {
 
     /// Switched on with the signature kept in `path`, keeping it there.
     pub fn keeping_in(path: PathBuf, sensors: Vec<Accelerometer>, now: f32) -> Autoquaking {
-        let autoquake = Autoquake::remembering(remembered(&path));
-        Autoquaking { memory: Some((path, 0)), ..Autoquaking::new(autoquake, sensors, now) }
+        Autoquaking::new(Autoquake::remembering(remembered(&path)), sensors, now).kept_in(path)
+    }
+
+    /// Its signature kept in `path` from now on, each time it changes.
+    pub fn kept_in(self, path: PathBuf) -> Autoquaking {
+        Autoquaking { memory: Some((path, 0)), ..self }
     }
 
     /// A tick of the piece at `now`: its sensors read when it is time, and

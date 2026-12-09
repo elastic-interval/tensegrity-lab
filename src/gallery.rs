@@ -30,7 +30,8 @@ use std::sync::mpsc::Sender;
 
 mod beat;
 use beat::Beat;
-use crate::fabric::autoquake::{Accelerometer, Autoquake, Autoquaking};
+use crate::fabric::autoquake::{self, Accelerometer, Autoquake, Autoquaking};
+use crate::fabric::cue::{Cue, DMX_RATE, PER_VALUE, TOP_SPEED};
 use crate::wgpu::cylinder_renderer::{CylinderInstance, CylinderRenderer};
 #[cfg(target_arch = "wasm32")]
 pub mod worker;
@@ -58,9 +59,12 @@ struct Station {
     accelerometers: &'static [(&'static str, &'static str)],
     /// Its own swings on its table, periods, found by watching every joint
     /// as the deck is kicked each way (`ring_down_gallery_pieces`): what its
-    /// Autoquake should hear.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Autoquake should hear, and is told, to try moves at from the start.
     resonances: &'static [f32],
+    /// The signature its Autoquake last found, kept in
+    /// `src/gallery/signatures/` (`signature_file`) as a native gallery
+    /// plays, and built in: played from the start when there is one.
+    signature: &'static str,
 }
 
 /// Every table the same, for making them: this far from the middle to a
@@ -94,6 +98,7 @@ const STATIONS: [Station; PIECES] = [
         growing: 5.0,
         accelerometers: &[("Z1", "Z2"), ("C19", "C20")],
         resonances: &[1.52, 1.22, 0.60],
+        signature: include_str!("gallery/signatures/open-claw.txt"),
     },
     Station {
         name: FabricName::HeadlessHug,
@@ -106,6 +111,7 @@ const STATIONS: [Station; PIECES] = [
         growing: 7.3,
         accelerometers: &[("L61", "L62"), ("R61", "R62")],
         resonances: &[1.72, 1.35, 0.96, 0.69, 0.62, 0.40],
+        signature: include_str!("gallery/signatures/headless-hug.txt"),
     },
     Station {
         name: FabricName::WaterStrider,
@@ -118,6 +124,7 @@ const STATIONS: [Station; PIECES] = [
         growing: 6.9,
         accelerometers: &[("L2", "R2")],
         resonances: &[3.85, 2.50, 1.52, 0.93, 0.71],
+        signature: include_str!("gallery/signatures/water-strider.txt"),
     },
     Station {
         name: FabricName::HaloByCrane,
@@ -130,6 +137,7 @@ const STATIONS: [Station; PIECES] = [
         growing: 14.1,
         accelerometers: &[("A13.5", "A13.6")],
         resonances: &[1.09, 0.83, 0.67],
+        signature: include_str!("gallery/signatures/halo-by-crane.txt"),
     },
     Station {
         name: FabricName::Swagger,
@@ -142,6 +150,7 @@ const STATIONS: [Station; PIECES] = [
         growing: 4.2,
         accelerometers: &[("A09.1", "A09.2")],
         resonances: &[1.61, 0.70, 0.52],
+        signature: include_str!("gallery/signatures/swagger.txt"),
     },
 ];
 /// The room, across and deep, and its walls' height, metres.
@@ -432,7 +441,10 @@ impl Simulation {
             self.accelerometers = struts.iter().filter_map(|(alpha, omega)| Accelerometer::on(&self.fabric, alpha, omega)).collect();
             let now = self.fabric.age.as_duration().as_secs_f32();
             if let Some(table) = &mut self.fabric.quake {
-                table.start(Autoquaking::new(Autoquake::new(), self.accelerometers.clone(), now));
+                let autoquaking = Autoquaking::new(Autoquake::remembering(known_moves(self.station)), self.accelerometers.clone(), now);
+                #[cfg(not(any(target_arch = "wasm32", test)))]
+                let autoquaking = autoquaking.kept_in(signature_file(self.station));
+                table.start(autoquaking);
             }
         }
     }
@@ -479,6 +491,67 @@ fn beat(beats: &mut [Beat; 3], unread: &mut usize, felt: &mut Vec<(usize, f32, f
     for (drum, (beat, speed)) in beats.iter_mut().zip(table.drum_speeds()).enumerate() {
         if let Some(hard) = beat.feel(speed, now, dt) {
             felt.push((drum, now, hard));
+        }
+    }
+}
+
+/// The moves the piece at `station` is known for: its signature as last
+/// found, or else moves at its own swings.
+fn known_moves(station: usize) -> Vec<Cue> {
+    let signature = autoquake::recalled(STATIONS[station].signature);
+    if signature.is_empty() {
+        autoquake::moves_at(STATIONS[station].resonances)
+    } else {
+        signature
+    }
+}
+
+/// Where a native gallery keeps the signature of the piece at `station`,
+/// in the source, to be built in.
+#[cfg(not(any(target_arch = "wasm32", test)))]
+fn signature_file(station: usize) -> std::path::PathBuf {
+    let name = STATIONS[station].name.to_string().to_lowercase().replace(' ', "-");
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/gallery/signatures").join(format!("{name}.txt"))
+}
+
+/// How long a table's prelude plays each move, seconds.
+const PRELUDE_SHOWING: f32 = 15.0;
+
+/// A table's drums before its piece stands on it: its piece's moves played
+/// in turn, in real time, heard from the start but moving nothing, the
+/// deck kept still for the piece to land on. Once it stands its Autoquake
+/// plays them on the deck.
+struct Prelude {
+    moves: Vec<Cue>,
+    now: f32,
+    beats: [Beat; 3],
+    felt: Vec<(usize, f32, f32)>,
+}
+
+impl Prelude {
+    fn new(station: usize) -> Prelude {
+        Prelude { moves: known_moves(station), now: 0.0, beats: [Beat::new(), Beat::new(), Beat::new()], felt: Vec::new() }
+    }
+
+    /// `seconds` on: each drum's speed as it would follow the frames, a
+    /// thousandth of a second at a time, each turn felt.
+    fn play(&mut self, seconds: f32) {
+        if self.moves.is_empty() {
+            return;
+        }
+        let dt = beat::SENSING as f32 * Age::iteration_duration().f32();
+        let until = self.now + seconds;
+        while self.now + dt <= until {
+            self.now += dt;
+            let cue = &self.moves[(self.now / PRELUDE_SHOWING) as usize % self.moves.len()];
+            let frame = (self.now % PRELUDE_SHOWING * DMX_RATE) as usize;
+            let (from, to) = (cue.frames[(frame + cue.frames.len() - 1) % cue.frames.len()], cue.frames[frame % cue.frames.len()]);
+            for (drum, beat) in self.beats.iter_mut().enumerate() {
+                let speed = ((to[drum] as f32 - from[drum] as f32) * PER_VALUE * DMX_RATE).clamp(-TOP_SPEED, TOP_SPEED);
+                if let Some(hard) = beat.feel(speed, self.now, dt) {
+                    self.felt.push((drum, self.now, hard));
+                }
+            }
         }
     }
 }
@@ -768,6 +841,8 @@ pub struct Gallery {
     /// is silenced.
     sound: Option<sound::Sound>,
     muted: bool,
+    /// Each table's drums heard before its piece stands on it.
+    preludes: [Prelude; PIECES],
     /// On tour: the station visited, how long they have stayed there, and
     /// how many they have visited.
     touring: Option<(usize, f32, usize)>,
@@ -830,6 +905,7 @@ impl Gallery {
             #[cfg(target_arch = "wasm32")]
             sound: None,
             muted: false,
+            preludes: std::array::from_fn(Prelude::new),
             touring: None,
             ready: [false; PIECES],
             order,
@@ -948,13 +1024,22 @@ impl Gallery {
     /// only so, from the visitor's own press.
     pub fn toggle_sound(&mut self) {
         match &self.sound {
+            // Heard again on whatever plays sound now, which may not be what
+            // did when it was silenced.
             None => {
                 self.sound = sound::Sound::new();
                 self.muted = false;
             }
+            Some(_) if self.muted => {
+                self.sound = sound::Sound::new().or(self.sound.take());
+                self.muted = false;
+                if let Some(sound) = &self.sound {
+                    sound.mute(false);
+                }
+            }
             Some(sound) => {
-                self.muted = !self.muted;
-                sound.mute(self.muted);
+                self.muted = true;
+                sound.mute(true);
             }
         }
     }
@@ -1165,26 +1250,40 @@ impl Gallery {
         for piece in self.pieces.iter_mut().filter(|piece| !piece.building()) {
             piece.advance(iterations);
         }
+        if self.entered {
+            for (station, prelude) in self.preludes.iter_mut().enumerate() {
+                if !self.pieces.iter().any(|piece| piece.station == station && !piece.building()) {
+                    prelude.play(seconds);
+                }
+            }
+        }
         self.listen();
     }
 
-    /// Tell the music what each piece's sensors felt, and where it is from
-    /// the visitor.
+    /// Tell the music what each piece's drums played, and where each is
+    /// from the visitor.
     fn listen(&mut self) {
         let Some(sound) = &self.sound else {
             return;
         };
         let right = Vec3::new(-self.walker.look.x.cos(), 0.0, self.walker.look.x.sin());
-        // A piece settling is heard only while it is watched, in real time.
-        let watched = if self.showing { self.pieces.len().checked_sub(1) } else { None };
-        for (index, piece) in self.pieces.iter_mut().enumerate() {
-            if piece.building() && Some(index) != watched {
-                piece.seen.felt.clear();
+        let looking = ahead(self.walker.look.x);
+        let mut places = [(f32::MAX, 0.0, 0.0); PIECES];
+        for station in 0..PIECES {
+            let toward = (floor_at(station) - self.walker.at).with_y(0.0);
+            let (ahead, side) = toward.try_normalize().map_or((1.0, 0.0), |toward| (toward.dot(looking), toward.dot(right)));
+            places[station] = (toward.length(), ahead, side);
+        }
+        sound.place(&places);
+        // Until its piece stands, a table is heard playing its prelude.
+        for (station, prelude) in self.preludes.iter_mut().enumerate() {
+            match self.pieces.iter_mut().find(|piece| piece.station == station && !piece.building()) {
+                Some(piece) => sound.tell(station, piece.seen.now, &piece.seen.felt),
+                None => sound.tell(station, prelude.now, &prelude.felt),
             }
-            let (middle, _) = piece.footprint();
-            let toward = Vec3::new(middle.x - self.walker.at.x, 0.0, middle.z - self.walker.at.z);
-            let side = toward.try_normalize().map_or(0.0, |toward| toward.dot(right));
-            sound.tell(piece.station, piece.seen.now, &piece.seen.felt, toward.length(), side);
+            prelude.felt.clear();
+        }
+        for piece in &mut self.pieces {
             piece.seen.felt.clear();
         }
     }

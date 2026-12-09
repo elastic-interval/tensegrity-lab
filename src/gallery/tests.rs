@@ -403,3 +403,17 @@ mod fingerprint {
         eprint!("{text}");
     }
 }
+
+/// Every table plays its prelude before its piece stands, its signature as
+/// kept, or moves at its swings: its drums turn, heard, from the first
+/// seconds.
+#[test]
+fn every_table_plays_from_the_start() {
+    for (station, each) in STATIONS.iter().enumerate() {
+        let kept = each.signature.lines().filter(|line| !line.starts_with('#')).count();
+        assert_eq!(crate::fabric::autoquake::recalled(each.signature).len(), kept, "{}: its signature file reads back", each.name);
+        let mut prelude = Prelude::new(station);
+        prelude.play(5.0);
+        assert!(prelude.felt.len() >= 3, "{}: {} beats in its first five seconds", each.name, prelude.felt.len());
+    }
+}

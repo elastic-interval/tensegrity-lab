@@ -5,7 +5,7 @@
 //! rumble under it; the second's, the piece's bell struck; the third's, a
 //! small bell an octave above it.
 //! Each piece is heard by its own platform, from where it stands, fading
-//! quickly as the visitor walks away. Synthesised as it plays, on its own
+//! quickly as the visitor walks away, and loudest when looked at. Synthesised as it plays, on its own
 //! thread, each beat a moment after it is felt, so that all keep their time.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -45,11 +45,25 @@ const PARTIALS: [(f32, f32, f32); 4] = [(1.0, 1.0, 1.0), (2.76, 0.5, 0.6), (5.4,
 /// The rumble is only what is below this, hertz.
 const DEEP: f32 = 70.0;
 /// A piece is heard loudest by its platform: at this distance from its
-/// middle, half as loud as beside it, a fifth at twice as far.
+/// middle, half as loud as beside it, a ninth at twice as far, so that the
+/// piece the visitor stands at is heard over all the others.
 const NEAR: f32 = 3.0;
+/// How loud a piece is heard behind the visitor, as part of how loud it is
+/// straight ahead, and a quarter turn aside about a quarter: what they look
+/// at is heard most.
+const BEHIND: f32 = 0.15;
+/// Standing this far from a piece, looking at it, metres, it is heard as
+/// loud as any is: further from all of them, the one heard most is brought
+/// up to that, by at most `LIFT`.
+const AT: f32 = 2.5;
+const LIFT: f32 = 12.0;
 /// How much of a piece goes into the reverberation beside it; the room's
 /// reverberation falls off more slowly, so far pieces are heard mostly in it.
 const WET: f32 = 0.3;
+/// A note quieter than this is let go; and a piece sounds at most this
+/// many at once.
+const SILENT: f32 = 0.003;
+const MOST_NOTES: usize = 16;
 /// The whole, before it is softly limited.
 const MASTER: f32 = 0.35;
 /// How quickly gains follow what they are told, seconds.
@@ -78,6 +92,42 @@ struct Note {
     loudness: f32,
     phases: [f32; 4],
     filters: [f32; 2],
+    /// Its envelopes, each dying away by its rate a sample: a quake's
+    /// glide, swell, rumble and thud, or a bell's partials. And a bell's
+    /// partials as they turn, and how far each turns a sample, so that a
+    /// sample needs no sines or exponentials.
+    fades: [f32; 4],
+    rates: [f32; 4],
+    turning: [(f32, f32); 4],
+    turns: [(f32, f32); 4],
+}
+
+impl Note {
+    fn new(kind: Kind, loudness: f32) -> Note {
+        Note { kind, age: 0.0, loudness, phases: [0.0; 4], filters: [0.0; 2], fades: [1.0; 4], rates: [1.0; 4], turning: [(1.0, 0.0); 4], turns: [(1.0, 0.0); 4] }
+    }
+
+    /// Its envelopes' and partials' steps for samples `dt` apart.
+    fn prepare(&mut self, instrument: &Instrument, dt: f32) {
+        let Instrument { rumble, bell, ring, .. } = *instrument;
+        let dying = |seconds: f32| (-dt / seconds).exp();
+        match self.kind {
+            Kind::Quake => self.rates = [dying(0.05), dying(0.04), dying(rumble), dying(0.25)],
+            Kind::Bell | Kind::Small => {
+                let (pitch, ringing) = if matches!(self.kind, Kind::Small) { (2.0 * bell, ring / 2.0) } else { (bell, ring) };
+                for (index, &(ratio, _, share)) in PARTIALS.iter().enumerate() {
+                    self.rates[index] = dying(ringing * share);
+                    let (sin, cos) = (TAU * pitch * ratio * dt).sin_cos();
+                    self.turns[index] = (cos, sin);
+                }
+            }
+        }
+    }
+
+    /// How loud it still is: its longest envelope.
+    fn left(&self) -> f32 {
+        self.loudness * if matches!(self.kind, Kind::Quake) { self.fades[2] } else { self.fades[0] }
+    }
 }
 
 /// A piece as the music knows it.
@@ -142,10 +192,8 @@ impl Sound {
     }
 
     /// The piece at `station`, its own time `now`, seconds: the turns its
-    /// drums `felt` since last told (which drum, when, how hard); how
-    /// far away it is, and how far to the right of where the visitor looks,
-    /// from -1 to 1.
-    pub fn tell(&self, station: usize, now: f32, felt: &[(usize, f32, f32)], distance: f32, right: f32) {
+    /// drums `felt` since last told (which drum, when, how hard).
+    pub fn tell(&self, station: usize, now: f32, felt: &[(usize, f32, f32)]) {
         let mut shared = self.shared.lock().unwrap();
         let offset = shared.seconds - now;
         let voice = &mut shared.voices[station];
@@ -155,10 +203,29 @@ impl Sound {
         };
         voice.offset = Some(offset);
         voice.pending.extend(felt.iter().map(|&(drum, at, hard)| (at + offset + LATENCY, drum, hard)));
-        let near = 1.0 / (1.0 + (distance / NEAR).powi(2));
-        let roomy = 1.0 / (1.0 + distance / NEAR);
-        let angle = (right.clamp(-1.0, 1.0) + 1.0) * TAU / 8.0;
-        voice.told = [near * angle.cos(), near * angle.sin(), WET * roomy];
+    }
+
+    /// Where each piece is from the visitor: how far away, and how far
+    /// ahead of and to the right of where they look, each from -1 to 1.
+    /// The piece heard most is brought up to how it is heard standing at
+    /// it, the others as much, so that wherever the visitor is, what they
+    /// are at or looking at is heard, over the rest.
+    pub fn place(&self, places: &[(f32, f32, f32)]) {
+        let heard = |&(distance, ahead, _): &(f32, f32, f32)| {
+            let facing = BEHIND + (1.0 - BEHIND) * ((1.0 + ahead.clamp(-1.0, 1.0)) / 2.0).powi(4);
+            facing / (1.0 + (distance / NEAR).powi(3))
+        };
+        let at = heard(&(AT, 1.0, 0.0));
+        let most = places.iter().map(heard).fold(0.0, f32::max);
+        let lift = (at / most.max(f32::EPSILON)).clamp(1.0, LIFT);
+        let mut shared = self.shared.lock().unwrap();
+        for (voice, place) in shared.voices.iter_mut().zip(places) {
+            let (distance, _, right) = *place;
+            let near = heard(place) * lift;
+            let roomy = 1.0 / (1.0 + (distance / NEAR).powi(2));
+            let angle = (right.clamp(-1.0, 1.0) + 1.0) * TAU / 8.0;
+            voice.told = [near * angle.cos(), near * angle.sin(), WET * roomy];
+        }
     }
 }
 
@@ -211,7 +278,7 @@ impl Voice {
                 1 => (Kind::Bell, chime),
                 _ => (Kind::Small, chime * 0.4),
             };
-            self.notes.push(Note { kind, age: 0.0, loudness: loudness * level * hard, phases: [0.0; 4], filters: [0.0; 2] });
+            self.notes.push(Note::new(kind, loudness * level * hard));
         }
     }
 
@@ -225,41 +292,50 @@ impl Voice {
 
     /// Its sounds sounding, `dt` on, the dead ones let go.
     fn sound(&mut self, dt: f32) -> f32 {
-        let Instrument { thud, rumble, bell, ring, .. } = *self.instrument;
+        let instrument = self.instrument;
         let noise = self.noise();
         let deep = TAU * DEEP * dt;
         let loudest: f32 = PARTIALS.iter().map(|(_, loud, _)| loud).sum();
         let mut sum = 0.0;
         for note in &mut self.notes {
+            if note.age == 0.0 {
+                note.prepare(instrument, dt);
+            }
             note.age += dt;
-            let age = note.age;
+            for (fade, rate) in note.fades.iter_mut().zip(note.rates) {
+                *fade *= rate;
+            }
             sum += note.loudness
                 * match note.kind {
                     // A thud falling in pitch, and a rumble of deep noise
                     // swelling and dying away under it.
                     Kind::Quake => {
-                        let pitch = thud * (1.0 + 1.5 * (-age / 0.05).exp());
+                        let [glide, swelling, rumbling, thudding] = note.fades;
+                        let pitch = instrument.thud * (1.0 + 1.5 * glide);
                         note.phases[0] = (note.phases[0] + TAU * pitch * dt) % TAU;
                         note.filters[0] += (noise - note.filters[0]) * deep;
                         note.filters[1] += (note.filters[0] - note.filters[1]) * deep;
-                        let swell = (1.0 - (-age / 0.04).exp()) * (-age / rumble).exp();
-                        0.8 * note.phases[0].sin() * (-age / 0.25).exp() + 12.0 * note.filters[1] * swell
+                        let swell = (1.0 - swelling) * rumbling;
+                        0.8 * note.phases[0].sin() * thudding + 12.0 * note.filters[1] * swell
                     }
                     // Its partials, struck together, the higher dying sooner;
                     // the small bell an octave up, ringing half as long.
                     Kind::Bell | Kind::Small => {
-                        let (pitch, ringing) = if matches!(note.kind, Kind::Small) { (2.0 * bell, ring / 2.0) } else { (bell, ring) };
                         let mut struck = 0.0;
-                        for (phase, &(ratio, loud, share)) in note.phases.iter_mut().zip(&PARTIALS) {
-                            *phase = (*phase + TAU * pitch * ratio * dt) % TAU;
-                            struck += loud * phase.sin() * (-age / (ringing * share)).exp();
+                        for (((turning, (cos, sin)), fade), &(_, loud, _)) in note.turning.iter_mut().zip(note.turns).zip(note.fades).zip(&PARTIALS) {
+                            let (re, im) = *turning;
+                            *turning = (re * cos - im * sin, re * sin + im * cos);
+                            struck += loud * turning.1 * fade;
                         }
-                        (age / 0.001).min(1.0) * struck / loudest
+                        (note.age / 0.001).min(1.0) * struck / loudest
                     }
                 };
         }
-        let longest = (6.0 * ring).max(4.0 * rumble);
-        self.notes.retain(|note| note.age < longest);
+        // Each let go once too quiet to hear, the oldest first if there are
+        // too many.
+        self.notes.retain(|note| note.left() > SILENT);
+        let over = self.notes.len().saturating_sub(MOST_NOTES);
+        self.notes.drain(..over);
         sum
     }
 }
