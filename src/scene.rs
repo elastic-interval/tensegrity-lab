@@ -372,6 +372,9 @@ impl Scene {
         if let Some(signs) = &mut self.signs {
             signs.render(&mut render_pass, &self.wgpu, self.sign_view, &self.sign_frames);
         }
+        // The signs bind their own; the glass wants the scene's again.
+        self.wgpu.set_bind_group(&mut render_pass);
+        self.surface_renderer.render_glass(&mut render_pass);
         if chrome {
             self.fabric_renderer
                 .render_highlight(&mut render_pass, &self.wgpu.uniform_bind_group);
@@ -471,14 +474,21 @@ impl Scene {
         for (from, to) in gallery::cable_run() {
             vertices.extend(DeckVertex::cable_cover(from, to, -DECK_HEIGHT));
         }
+        let mut glass = Vec::new();
         for (station, (place, deck)) in gallery.tables().into_iter().enumerate() {
-            let mut table = DeckVertex::for_radius(deck.radius, DECK_HEIGHT);
-            table.extend(DeckVertex::skirt(deck.radius, DECK_HEIGHT));
+            let mut table = if gallery.machinery {
+                glass.extend(DeckVertex::placed(&DeckVertex::glass(deck.radius), deck, place));
+                DeckVertex::machinery(deck.radius, DECK_HEIGHT)
+            } else {
+                let mut table = DeckVertex::for_radius(deck.radius, DECK_HEIGHT);
+                table.extend(DeckVertex::skirt(deck.radius, DECK_HEIGHT));
+                table
+            };
             table.extend(DeckVertex::lamp());
             table.extend(DeckVertex::plate(gallery::sign_on_table(station, deck.radius), gallery::SIGN_PLATE, gallery::SIGN_THICK));
             vertices.extend(DeckVertex::placed(&table, deck, place));
         }
-        self.surface_renderer.set_gallery(&self.wgpu.device, &vertices);
+        self.surface_renderer.set_gallery(&self.wgpu.device, &vertices, &glass);
         let label = gallery.tour_button();
         let text_renderer = &mut self.text_renderer;
         let (buttons, bottom) = if gallery.entered() {

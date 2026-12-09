@@ -71,6 +71,10 @@ const MOTOR_COLOR: [f32; 3] = [0.1, 0.1, 0.1];
 const WALL_COLOR: [f32; 3] = [0.8, 0.8, 0.78];
 const FLOOR_COLOR: [f32; 3] = [0.3, 0.29, 0.28];
 const VELVET_COLOR: [f32; 3] = [0.28, 0.03, 0.06];
+/// A deck seen through, to show the machinery under it: its colour, and
+/// how much of what is behind it it hides.
+const GLASS_COLOR: [f32; 3] = [0.5, 0.6, 0.65];
+const GLASS: f32 = 0.2;
 /// The tube a spot's lamp is sunk in, in the middle of its deck: how wide
 /// across its corners, and its black rim.
 const LAMP_TUBE: f32 = 0.03;
@@ -97,11 +101,29 @@ const WALL: f32 = 0.1;
 impl DeckVertex {
     pub fn for_radius(radius: f32, height: f32) -> Vec<DeckVertex> {
         let mut vertices = Vec::new();
+        prism(&mut vertices, radius, -DECK_THICKNESS, 0.0, DECK_COLOR, ON_DECK);
+        vertices.extend(Self::machinery(radius, height));
+        vertices
+    }
+
+    /// The deck alone, as if of glass, to be drawn over the rest.
+    pub fn glass(radius: f32) -> Vec<DeckVertex> {
+        let mut vertices = Vec::new();
+        prism(&mut vertices, radius, -DECK_THICKNESS, 0.0, GLASS_COLOR, ON_DECK);
+        for vertex in &mut vertices {
+            vertex.color[3] = GLASS;
+        }
+        vertices
+    }
+
+    /// Everything of the table but its deck: the base, hooks, arms, ties,
+    /// motors and ring.
+    pub fn machinery(radius: f32, height: f32) -> Vec<DeckVertex> {
+        let mut vertices = Vec::new();
         let deck_bottom = -DECK_THICKNESS;
         let base_top = -height + BASE_THICKNESS;
         let head = deck_bottom - HEAD_CLEARANCE;
         let foot = hook_foot();
-        prism(&mut vertices, radius, deck_bottom, 0.0, DECK_COLOR, ON_DECK);
         prism(&mut vertices, radius * 1.08, -height, base_top, BASE_COLOR, STAYS);
         let tie_radius = TIE_RADIUS * radius;
         for corner in HANG_CORNERS {

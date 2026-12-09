@@ -105,6 +105,8 @@ pub struct Application {
     /// Whether Ctrl is held: a browser gives a trackpad pinch as a scroll
     /// with Ctrl held.
     gallery_ctrl: bool,
+    /// Whether Shift is held, for Shift-P.
+    gallery_shift: bool,
     /// The fingers on the screen in the gallery, and where.
     gallery_touches: Vec<(u64, (f32, f32))>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -167,6 +169,7 @@ impl Application {
             gallery: None,
             gallery_pointer: None,
             gallery_ctrl: false,
+            gallery_shift: false,
             gallery_touches: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             native: NativeState::default(),
@@ -794,7 +797,8 @@ impl ApplicationHandler<LabEvent> for Application {
             // Esc steps back: out of the parts view, or out of a selection,
             // a cable to its joint and a joint to nothing. Every other
             // control is a button; the web build and the show cycle take no keys.
-            // In the gallery the arrows walk and Esc leaves; nothing else.
+            // In the gallery the arrows walk, Shift-P skirts the tables
+            // or shows their machinery and Esc leaves; nothing else.
             WindowEvent::KeyboardInput { event: key, .. } if self.gallery.is_some() => {
                 use winit::keyboard::{KeyCode, PhysicalKey};
                 let gallery = self.gallery.as_mut().unwrap();
@@ -808,6 +812,7 @@ impl ApplicationHandler<LabEvent> for Application {
                     PhysicalKey::Code(KeyCode::ArrowDown) => arrows.back = held,
                     PhysicalKey::Code(KeyCode::ArrowLeft) => arrows.left = held,
                     PhysicalKey::Code(KeyCode::ArrowRight) => arrows.right = held,
+                    PhysicalKey::Code(KeyCode::KeyP) if held && !key.repeat && self.gallery_shift => gallery.machinery = !gallery.machinery,
                     _ => {}
                 }
                 return;
@@ -815,6 +820,7 @@ impl ApplicationHandler<LabEvent> for Application {
             // A two-finger swipe walks and turns; dragging looks round.
             WindowEvent::ModifiersChanged(modifiers) if self.gallery.is_some() => {
                 self.gallery_ctrl = modifiers.state().control_key();
+                self.gallery_shift = modifiers.state().shift_key();
                 return;
             }
             WindowEvent::MouseWheel { delta, .. } if self.gallery.is_some() => {

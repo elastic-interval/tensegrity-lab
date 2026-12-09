@@ -20,6 +20,9 @@ pub struct SurfaceRenderer {
     deck_pipeline: wgpu::RenderPipeline,
     /// The wobble table under a Medium piece, and how big it was made.
     deck: Option<(wgpu::Buffer, u32, f32)>,
+    /// What is seen through: the gallery's decks, showing the machinery.
+    glass_pipeline: wgpu::RenderPipeline,
+    glass: Option<(wgpu::Buffer, u32)>,
 }
 
 /// The ground's hexagon lines and the fill between them, linear RGBA, as the
@@ -112,8 +115,8 @@ impl SurfaceRenderer {
                     multiview_mask: None,
                     cache: None,
                 });
-        let deck_pipeline = wgpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Deck Pipeline"),
+        let deck_pipeline_for = |label: &str, blend: wgpu::BlendState, depth_write_enabled: bool| wgpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &wgpu.shader,
@@ -130,16 +133,19 @@ impl SurfaceRenderer {
                 },
                 targets: &[Some(wgpu::ColorTargetState {
                     format: wgpu.surface_configuration.format,
-                    blend: Some(wgpu::BlendState::REPLACE),
+                    blend: Some(blend),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
             primitive: wgpu::PrimitiveState { cull_mode: None, ..DEFAULT_PRIMITIVE_STATE },
-            depth_stencil: Some(crate::wgpu::default_depth_stencil_state()),
+            depth_stencil: Some(wgpu::DepthStencilState { depth_write_enabled, ..crate::wgpu::default_depth_stencil_state() }),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         });
+        let deck_pipeline = deck_pipeline_for("Deck Pipeline", wgpu::BlendState::REPLACE, true);
+        // Seen through: blended over what is behind, hiding nothing.
+        let glass_pipeline = deck_pipeline_for("Glass Pipeline", wgpu::BlendState::ALPHA_BLENDING, false);
         let surface_buffer = wgpu
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -156,6 +162,8 @@ impl SurfaceRenderer {
             current_radius: MIN_RADIUS,
             deck_pipeline,
             deck: None,
+            glass_pipeline,
+            glass: None,
         }
     }
 
@@ -211,14 +219,32 @@ impl SurfaceRenderer {
     }
 
     /// The gallery: its room and tables as `vertices`, already where they
-    /// stand.
-    pub fn set_gallery(&mut self, device: &wgpu::Device, vertices: &[DeckVertex]) {
+    /// stand, and what is seen through, `glass`.
+    pub fn set_gallery(&mut self, device: &wgpu::Device, vertices: &[DeckVertex], glass: &[DeckVertex]) {
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Gallery Buffer"),
             contents: cast_slice(vertices),
             usage: wgpu::BufferUsages::VERTEX,
         });
         self.deck = Some((buffer, vertices.len() as u32, 0.0));
+        self.glass = (!glass.is_empty()).then(|| {
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Glass Buffer"),
+                contents: cast_slice(glass),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            (buffer, glass.len() as u32)
+        });
+    }
+
+    /// What is seen through, if anything: after all else.
+    pub fn render_glass<'a>(&'a self, render_pass: &mut RenderPass<'a>) {
+        if let Some((buffer, count)) = &self.glass {
+            render_pass.set_bind_group(1, &self.ground_bind_group, &[]);
+            render_pass.set_pipeline(&self.glass_pipeline);
+            render_pass.set_vertex_buffer(0, buffer.slice(..));
+            render_pass.draw(0..*count, 0..1);
+        }
     }
 
     pub fn render<'a>(&'a self, render_pass: &mut RenderPass<'a>) {

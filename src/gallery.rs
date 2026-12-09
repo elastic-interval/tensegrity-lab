@@ -207,7 +207,7 @@ const MOVING: f32 = 0.8;
 const LOOKING: f32 = 0.35;
 /// What the trackpad and mouse do, along the bottom of the screen.
 pub const INSTRUCTIONS: &str =
-    "Click a piece to go to it  ·  drag to look  ·  arrows or two-finger swipe to walk and turn  ·  pinch to rise and sink";
+    "Click a piece to go to it  ·  drag to look  ·  arrows or two-finger swipe to walk and turn  ·  pinch to rise and sink  ·  Shift-P for velvet skirts";
 /// Each table's light: how far below the deck's top, in the table, and
 /// how bright.
 const LIGHT_DEPTH: f32 = 0.1;
@@ -841,6 +841,9 @@ pub struct Gallery {
     /// is silenced.
     sound: Option<sound::Sound>,
     muted: bool,
+    /// The tables' decks seen through and their skirts off, to show the
+    /// machinery under them; or velvet-skirted, hiding it (Shift-P).
+    pub machinery: bool,
     /// Each table's drums heard before its piece stands on it.
     preludes: [Prelude; PIECES],
     /// On tour: the station visited, how long they have stayed there, and
@@ -902,6 +905,7 @@ impl Gallery {
             // The web plays sound only once the visitor has done something.
             #[cfg(not(target_arch = "wasm32"))]
             sound: sound::Sound::new(),
+            machinery: true,
             #[cfg(target_arch = "wasm32")]
             sound: None,
             muted: false,

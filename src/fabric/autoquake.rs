@@ -36,6 +36,10 @@ use std::path::{Path, PathBuf};
 pub const SAMPLING: f32 = 200.0;
 /// An accelerometer's noise at that rate, metres a second squared.
 const NOISE: f32 = 0.02;
+/// The longest the drums are ever still while it plays, seconds: before it
+/// begins playing what it remembers, between moves, and within a jolting
+/// move.
+const PAUSE: f32 = 0.5;
 /// Still before listening begins, and how long each kick is heard.
 const STILL: f32 = 2.0;
 pub const LISTENING: f32 = 20.0;
@@ -314,7 +318,7 @@ const STEADY: f32 = 4.0;
 /// never less than so many seconds; then the piece is let ring still.
 const SETTLING: (f32, f32) = (8.0, 10.0);
 const DRAWING: (f32, f32) = (4.0, 4.0);
-const RESTING: f32 = 4.0;
+const RESTING: f32 = PAUSE;
 /// Each signature move is played so long, then the piece is let ring still;
 /// and after each, this is the chance of trying a variation of one next.
 const SHOWING: f32 = 15.0;
@@ -401,7 +405,7 @@ impl Autoquake {
         let dt = (now - std::mem::replace(&mut self.heard_at, now)).max(0.0);
         match self.doing {
             // Knowing what to try, it tries it at once, and listens later.
-            Doing::Waiting if elapsed >= STILL && !self.remembered.is_empty() => {
+            Doing::Waiting if elapsed >= PAUSE && !self.remembered.is_empty() => {
                 self.listened_at = now;
                 self.moves = std::mem::take(&mut self.remembered);
                 self.next_move(now, 0);
@@ -694,7 +698,7 @@ pub fn moves_at(periods: &[f32]) -> Vec<Cue> {
 fn moves(period: f32) -> Vec<Cue> {
     let swaying = [(SIDE, [0.0; 3]), (FORE, [0.0; 3]), (TWIST, [0.0; 3]), ([0.7, 0.7, 0.0], [0.0, 0.25, 0.0])];
     let swaying = swaying.into_iter().map(|(way, timing)| Cue::new(period, way.map(|each| each * REACH), timing, None));
-    let jolting = [SIDE, FORE, TWIST].into_iter().filter(|_| period > KICK).map(|way| Cue::new(KICK, way.map(|each| each * REACH), [0.0; 3], Some((1, period - KICK))));
+    let jolting = [SIDE, FORE, TWIST].into_iter().filter(|_| period > KICK).map(|way| Cue::new(KICK, way.map(|each| each * REACH), [0.0; 3], Some((1, (period - KICK).min(PAUSE)))));
     swaying.chain(jolting).filter(Cue::followable).collect()
 }
 
@@ -706,7 +710,7 @@ fn vary(cue: &Cue, random: &mut ChaCha8Rng) -> Cue {
     let way = random.gen_range(0..3);
     match random.gen_range(0..4) {
         0 => match &mut pulse {
-            Some((_, hold)) => *hold = (*hold * random.gen_range(0.8..1.25)).max(0.05),
+            Some((_, hold)) => *hold = (*hold * random.gen_range(0.8..1.25)).clamp(0.05, PAUSE),
             None => period *= random.gen_range(0.92..1.08),
         },
         1 => timing[way] = (timing[way] + random.gen_range(-0.25..0.25)).rem_euclid(1.0),
@@ -787,9 +791,14 @@ pub fn remembered(path: &Path) -> Vec<Cue> {
     recalled(&std::fs::read_to_string(path).unwrap_or_default())
 }
 
-/// The signature kept as `text`, as `remember` writes it.
+/// The signature kept as `text`, as `remember` writes it, none of its
+/// moves held still longer than `PAUSE`.
 pub fn recalled(text: &str) -> Vec<Cue> {
-    text.lines().filter(|line| !line.starts_with('#')).filter_map(|line| Cue::parse(line.split('|').nth(1)?)).collect()
+    let held = |cue: Cue| match cue.pulse {
+        Some((swings, hold)) if hold > PAUSE => Cue::new(cue.period, cue.reach, cue.timing, Some((swings, PAUSE))),
+        _ => cue,
+    };
+    text.lines().filter(|line| !line.starts_with('#')).filter_map(|line| Cue::parse(line.split('|').nth(1)?)).map(held).collect()
 }
 
 /// Keep `autoquake`'s signature in `path`: each move described, its cue's
